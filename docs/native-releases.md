@@ -20,9 +20,10 @@ build` checks this before compilation. The SDK supplies the publisher CLI.
 For each selected package the batch first checks the local source against its
 published version. A fresh consumer install then verifies any existing native
 attachment through Hew's ordinary signature, source and native-cache checks.
-Verified attachments are recorded and skipped. Missing attachments go through
-`hew native build` and `hew publish --auth github-actions --native-archive` in
-the same trusted workflow. An unreadable or invalid attachment stops the batch.
+Verified attachments are recorded and skipped. For a missing attachment,
+`hew native build` runs in the installed package so the native descriptor retains
+the checksum of the exact published source archive. The trusted workflow then
+uploads it with `hew publish --auth github-actions --native-archive`. An unreadable or invalid attachment stops the batch.
 Retries use this same path and verify earlier successful uploads before building.
 
 Each host uploads its native archives and `receipt.json`, containing the SDK

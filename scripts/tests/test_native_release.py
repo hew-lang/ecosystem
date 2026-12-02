@@ -30,6 +30,9 @@ if args==['install']:
  deps=tomllib.loads(pathlib.Path('hew.toml').read_text())['dependencies']
  text=''
  for name in deps:
+  installed=pathlib.Path(".hew", "packages", *name.split("."))
+  installed.mkdir(parents=True)
+  (installed/"verified-test-source").write_text(name)
   text+='[[package]]\\nname='+json.dumps(name)+'\\nversion="0.4.0"\\n'
   if os.environ.get('FAKE_EXISTING'):
    text+='[[package.native]]\\nsource_checksum="sha256:source"\\nchecksum="sha256:archive"\\n[package.native.identity]\\nhew="0.6.4"\\ntarget='+json.dumps(os.environ.get('FAKE_TARGET','x86_64-unknown-linux-gnu'))+'\\nrustc_release="1.96.0"\\nrustc_host="x86_64-unknown-linux-gnu"\\n'
@@ -39,6 +42,8 @@ if args and args[0]=='test':
  if os.environ.get('FAKE_TEST_FAILED_PACKAGE') in tomllib.loads(pathlib.Path('hew.toml').read_text())['dependencies']:
   sys.exit(1)
 if args[:2]==['native','build']:
+ if not pathlib.Path('verified-test-source').is_file():
+  sys.exit('must build native attachments from their installed registry package')
  pathlib.Path(args[args.index('--output')+1]).write_bytes(b'native archive')
 """
 
