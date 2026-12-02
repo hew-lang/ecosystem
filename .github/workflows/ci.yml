@@ -43,7 +43,7 @@ jobs:
             /usr/share/dotnet \
             /opt/ghc \
             /usr/local/share/boost
-          llvm_version_root="$(dirname "${LLVM_SYS_221_PREFIX:?}")"
+          llvm_version_root="$(dirname "${LLVM_PREFIX:?}")"
           if [[ -d /opt/hostedtoolcache ]]; then
             sudo find /opt/hostedtoolcache -mindepth 1 -maxdepth 1 \
               ! -name llvm -exec rm -rf {} +
