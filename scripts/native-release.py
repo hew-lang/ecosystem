@@ -98,6 +98,8 @@ def batch(args):
             + "\n"
         )
 
+    # Installed sources live outside the checkout where rustup discovers this pin.
+    rust_channel = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
     with tempfile.TemporaryDirectory(prefix="native-release-") as temporary:
         project = Path(temporary)
         manifest = '[package]\nname = "native_release_probe"\nversion = "0.1.0"\nedition = "2026"\n\n[dependencies]\n'
@@ -155,6 +157,7 @@ def batch(args):
                 # Native descriptors bind to the original registry archive. Its
                 # compressed bytes need not match a fresh pack of the same tree.
                 cwd=project.joinpath(".hew", "packages", *package["name"].split(".")),
+                env=os.environ | {"RUSTUP_TOOLCHAIN": rust_channel},
             )
             state = "built"
             if args.publish:
