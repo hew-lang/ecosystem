@@ -42,6 +42,8 @@ if args and args[0]=='test':
  if os.environ.get('FAKE_TEST_FAILED_PACKAGE') in tomllib.loads(pathlib.Path('hew.toml').read_text())['dependencies']:
   sys.exit(1)
 if args[:2]==['native','build']:
+ if os.environ.get('RUSTUP_TOOLCHAIN') != '1.96.0':
+  sys.exit('native build lost the checkout toolchain pin')
  if not pathlib.Path('verified-test-source').is_file():
   sys.exit('must build native attachments from their installed registry package')
  pathlib.Path(args[args.index('--output')+1]).write_bytes(b'native archive')
@@ -53,6 +55,7 @@ class NativeRelease(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+        (self.root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.96.0"\n')
         for path in ["net/http", "image/magick"]:
             directory = self.root / path
             directory.mkdir(parents=True)
