@@ -30,7 +30,7 @@ jobs:
           path: .tooling/hew
           fetch-depth: 0
 
-      - uses: ./.tooling/hew/.github/actions/setup-llvm
+      - uses: hew-lang/hew/.github/actions/setup-llvm@3b00a5b8d8c3c3e8b0efe21b660181996bcb2077
         with:
           version: ${{ env.LLVM_VERSION }}
 
@@ -43,7 +43,7 @@ jobs:
             /usr/share/dotnet \
             /opt/ghc \
             /usr/local/share/boost
-          llvm_version_root="$(dirname "${LLVM_SYS_221_PREFIX:?}")"
+          llvm_version_root="$(dirname "${LLVM_PREFIX:?}")"
           if [[ -d /opt/hostedtoolcache ]]; then
             sudo find /opt/hostedtoolcache -mindepth 1 -maxdepth 1 \
               ! -name llvm -exec rm -rf {} +

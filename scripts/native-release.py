@@ -152,7 +152,9 @@ def batch(args):
                     "--output",
                     archive,
                 ],
-                cwd=ROOT / path,
+                # Native descriptors bind to the original registry archive. Its
+                # compressed bytes need not match a fresh pack of the same tree.
+                cwd=project.joinpath(".hew", "packages", *package["name"].split(".")),
             )
             state = "built"
             if args.publish:
