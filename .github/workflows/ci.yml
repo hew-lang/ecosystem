@@ -65,7 +65,7 @@ jobs:
           set -euo pipefail
           HEW_SOURCE=.tooling/hew make toolchain
           find .tooling/target/release-lib -mindepth 1 -maxdepth 1 \
-            ! -name hew ! -name libhew.a -exec rm -rf {} +
+            ! -name hew ! -name libhew_native.a -exec rm -rf {} +
           echo "HEW=$GITHUB_WORKSPACE/.tooling/target/release-lib/hew" >> "$GITHUB_ENV"
 
       # Validates and checks every member and compares it with the registry,

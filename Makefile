@@ -94,6 +94,7 @@ toolchain:
 	CARGO_TARGET_DIR="$(TOOLCHAIN_TARGET)" cargo build --locked --profile release-lib \
 		-p hew-cli -p hew-lib --manifest-path "$(HEW_SOURCE)/Cargo.toml"
 	test -x "$(HEW_BIN)"
+	test -s "$(TOOLCHAIN_TARGET)/release-lib/libhew_native.a"
 	rm -rf "$(TOOLCHAIN_TARGET)/std"
 	cp -a "$(HEW_SOURCE)/std" "$(TOOLCHAIN_TARGET)/std"
 	@actual_version="$$("$(HEW_BIN)" --version)"; \
