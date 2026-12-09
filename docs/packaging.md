@@ -59,7 +59,7 @@ tests.
 
 The root [`hew.toml`](../hew.toml) lists every package as a workspace member.
 Inside the workspace a member's requirement on another member, such as
-`"hew.db.sql" = "0.7.0"`, resolves to that member's directory, so packages
+`"hew.db.sql" = "0.7.1"`, resolves to that member's directory, so packages
 bumped together are checked together before anything is on the registry.
 
 `make publish-check` runs `hew publish --workspace --dry-run`: it validates
@@ -99,8 +99,8 @@ The application keeps ordinary version requirements:
 
 ```toml
 [dependencies]
-"hew.db.sql" = "0.7.0"
-"hew.db.sqlite" = "0.7.1"
+"hew.db.sql" = "0.7.1"
+"hew.db.sqlite" = "0.7.3"
 ```
 
 From `applications/`, run `hew install --offline`, then

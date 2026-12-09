@@ -826,8 +826,8 @@ dependencies = [
 
 [[package]]
 name = "hew-cabi"
-version = "0.11.0"
-source = "git+https://github.com/hew-lang/hew?rev=be0cef9a525f4821cf23c0dcb801b2472ad176e5#be0cef9a525f4821cf23c0dcb801b2472ad176e5"
+version = "0.12.0"
+source = "git+https://github.com/hew-lang/hew?rev=d19b64c86694172e9f595067b908bdc0f0bfeaff#d19b64c86694172e9f595067b908bdc0f0bfeaff"
 dependencies = [
  "libc",
 ]

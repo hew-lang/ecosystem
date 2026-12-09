@@ -3,7 +3,7 @@
 Native attachments are qualified for one Hew SDK version, Rust toolchain and
 Linux host. Source package versions change when their contents or compatibility
 range change. Each compiler release gets its own native attachment identity.
-The `0.7.1` native source cohort admits Hew 0.10 and 0.11.
+The current source cohort supports Hew 0.10 through 0.12.
 
 After the next official SDK is published, run the existing **Publish packages**
 workflow on `main`, setting:
