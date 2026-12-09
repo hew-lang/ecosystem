@@ -28,9 +28,10 @@ running a test.
 
 ## Compatibility
 
-Each `hew.toml` declares the package's compiler range. The current native
-and pure Hew packages support Hew 0.10 through 0.12. CI validates the pinned
-revision. Release qualification exercises the published SDKs.
+Each `hew.toml` declares the package's compiler range. All packages share
+one range, stated in the [README](../README.md#packages); `make check-compat`
+fails when a package, `toolchain.env` or the README disagrees. CI validates
+the pinned revision. Release qualification exercises the published SDKs.
 
 Native attachments are specific to their recorded compiler, runtime, target
 and source identities. A source package that supports more than one compiler

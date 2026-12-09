@@ -131,7 +131,7 @@ NATIVE_SDK_VERSION ?=
 NATIVE_OUTPUT ?= $(CURDIR)/.tooling/native-packages
 NATIVE_RELEASE_ARGS ?=
 
-.PHONY: native-plan native-build native-publish native-qualify test-native-release lint-native-release
+.PHONY: native-plan native-build native-publish native-qualify test-native-release lint-native-release check-compat
 native-plan:
 	python3 scripts/native-release.py plan --packages "$(NATIVE_COHORT)" --hosts "$(NATIVE_HOST)"
 
@@ -146,6 +146,11 @@ native-publish:
 
 test-native-release:
 	python3 -m unittest discover -s scripts/tests -p 'test_native_release.py'
+
+# The packages' hew range, the pinned toolchain and the README must agree.
+check-compat:
+	python3 scripts/check-compat.py
+	python3 -m unittest discover -s scripts/tests -p 'test_check_compat.py'
 
 # Focused checks for the native release adapter and its opt-in workflow.
 lint-native-release:
