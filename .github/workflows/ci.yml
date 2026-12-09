@@ -19,6 +19,9 @@ jobs:
       - name: Check native release selection and CLI boundaries
         run: make test-native-release
 
+      - name: Check the packages' Hew compatibility range
+        run: make check-compat
+
       - name: Load toolchain pins
         run: grep '^[A-Z_]*=' toolchain.env >> "$GITHUB_ENV"
 
