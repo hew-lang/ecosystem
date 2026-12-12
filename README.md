@@ -9,7 +9,7 @@ to read in a sitting.
 ## Packages
 
 Every package uses a dotted name (`hew.math.stats`) and lives in the directory
-that matches it. Each `hew.toml` declares support for Hew 0.10 through 0.12.
+that matches it. Each `hew.toml` declares support for Hew 0.10 through 0.13.
 Check a package's published versions with `hew info <PACKAGE>`.
 
 | Package | Directory | What it gives you |
