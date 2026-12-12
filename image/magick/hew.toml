@@ -1,6 +1,6 @@
 [package]
 name = "hew.image.magick"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2026"
 hew = ">=0.10.0, <0.14.0"
 description = "Owned ImageMagick 7 images with typed transformation and I/O errors"
