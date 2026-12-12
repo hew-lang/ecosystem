@@ -1,8 +1,8 @@
 [package]
 name = "hew.queue.nats"
-version = "0.7.4"
+version = "0.7.5"
 edition = "2026"
-hew = ">=0.10.0, <0.13.0"
+hew = ">=0.10.0, <0.14.0"
 description = "Typed, actor-owned NATS pub/sub and request/reply client"
 authors = ["Hew Contributors"]
 license = "MIT OR Apache-2.0"
