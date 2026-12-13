@@ -55,7 +55,9 @@ class NativeRelease(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        (self.root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.96.0"\n')
+        (self.root / "rust-toolchain.toml").write_text(
+            '[toolchain]\nchannel = "1.96.0"\n'
+        )
         for path in ["net/http", "image/magick"]:
             directory = self.root / path
             directory.mkdir(parents=True)

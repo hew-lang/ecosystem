@@ -114,6 +114,14 @@ fn native_error() -> RedisError {
     }, message)
 }
 
+// The blocking pool returns an owned reply. The caller can resume on a
+// different worker, where the native thread's last error is unavailable.
+type SubscriptionReply {
+    kind: i32;
+    message: string;
+    value: bytes;
+}
+
 #[resource]
 type StringResource {
     handle: i64;
@@ -460,19 +468,13 @@ pub actor Conn {
     /// Wait up to a positive timeout for one subscription message.
     receive fn subscribe_once(channel: string, timeout_ms: i64) -> bytes fails RedisError {
         let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
-        let result = StringResource { handle: unsafe {
-            hew_redis_subscribe_once(handle, channel, timeout_ms)
-        } };
-        let status = result.status();
-        if status == 1 {
-            let value = result.value();
-            result.close();
-            value
-        } else {
-            let error = native_error();
-            result.close();
-            return error error;
+        let reply = unsafe {
+            hew_redis_subscription_reply(handle, channel, timeout_ms)
+        };
+        if reply.kind != 0 {
+            return error native_error_from(reply.kind, reply.message);
         }
+        reply.value
     }
 
     /// Execute a complete command pipeline, releasing its native queue on every path.
@@ -551,7 +553,8 @@ extern "C" {
     fn hew_redis_smembers_get(result: i64, index: i64) -> bytes;
     fn hew_redis_smembers_free(result: i64);
     fn hew_redis_publish(connection: i64, channel: string, message: bytes) -> i64;
-    fn hew_redis_subscribe_once(connection: i64, channel: string, timeout_ms: i64) -> i64;
+    #[offload]
+    fn hew_redis_subscription_reply(connection: i64, channel: string, timeout_ms: i64) -> SubscriptionReply;
     fn hew_redis_string_status(result: i64) -> i32;
     fn hew_redis_string_value(result: i64) -> bytes;
     fn hew_redis_string_free(result: i64);

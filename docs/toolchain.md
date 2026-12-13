@@ -11,8 +11,10 @@ whatever the runner happened to have.
 
 1. Edit `toolchain.env`: `HEW_REVISION`, `HEW_VERSION`, and `LLVM_VERSION` if
    the compiler's LLVM requirement moved.
-2. Set the `hew-cabi` `rev` in the workspace `Cargo.toml` to the new
-   `HEW_REVISION`, then run `cargo update --package hew-cabi`.
+2. Check that the pinned `hew-cabi` still supports every native crate. Keep
+   the compatible revision in `Cargo.toml` and `Cargo.lock` when adding SDK
+   attachments to published packages. A new `hew-cabi` revision changes the
+   packaged dependencies and requires new versions of the affected packages.
 3. Rebuild and re-check: `HEW_SOURCE=<hew checkout> make toolchain`, then the
    checks below.
 

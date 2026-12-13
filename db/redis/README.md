@@ -1,13 +1,15 @@
 # hew.db.redis
 
-An actor-owned Redis client for Hew. Its commands fail with a typed `RedisError`,
-distinguishes missing values from present empty byte buffers, and automatically
-releases connection, reply, collection, and pipeline resources.
+This actor-owned Redis client reports typed `RedisError` failures, distinguishes
+missing values from empty byte buffers and releases native resources
+automatically. Use separate actors to publish and subscribe concurrently.
+While one actor waits for a message, the scheduler can run the publisher
+even with a single worker.
 
 ## Example
 
 Run Redis locally on its default port, then save this as `main.hew` in a
-project that depends on `hew.db.redis = "0.7.3"`:
+project that depends on `hew.db.redis = "0.7.4"`:
 
 ```hew
 import hew.db.redis;

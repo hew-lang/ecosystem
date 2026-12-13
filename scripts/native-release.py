@@ -99,7 +99,9 @@ def batch(args):
         )
 
     # Installed sources live outside the checkout where rustup discovers this pin.
-    rust_channel = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+    rust_channel = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())[
+        "toolchain"
+    ]["channel"]
     with tempfile.TemporaryDirectory(prefix="native-release-") as temporary:
         project = Path(temporary)
         manifest = '[package]\nname = "native_release_probe"\nversion = "0.1.0"\nedition = "2026"\n\n[dependencies]\n'
