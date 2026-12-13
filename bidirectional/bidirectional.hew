@@ -1,0 +1,70 @@
+//! Paired conversions. Inversion swaps the two directions.
+pub type Pair<A, B> {
+    encode: fn(A) -> B;
+    decode: fn(B) -> A;
+}
+
+pub fn pair<A, B>(consume encode: fn(A) -> B, consume decode: fn(B) -> A) -> Pair<A, B> {
+    Pair { encode: encode, decode: decode }
+}
+
+impl<A, B> Pair<A, B> {
+    pub fn forward(self, a: A) -> B {
+        self.encode(a)
+    }
+    pub fn backward(self, b: B) -> A {
+        self.decode(b)
+    }
+    pub fn inverse(consume self) -> Pair<B, A> {
+        pair(self.decode, self.encode)
+    }
+    pub fn normalize(self, a: A) -> A {
+        self.decode(self.encode(a))
+    }
+    pub fn round_trip(self, a: A, same: fn(A, A) -> bool) -> bool {
+        same(a, self.normalize(a))
+    }
+}
+
+pub type Chain<A, B, C> {
+    first: Pair<A, B>;
+    second: Pair<B, C>;
+}
+
+impl<A, B, C> Chain<A, B, C> {
+    pub fn forward(self, a: A) -> C {
+        self.second.forward(self.first.forward(a))
+    }
+    pub fn backward(self, c: C) -> A {
+        self.first.backward(self.second.backward(c))
+    }
+}
+
+pub fn compose<A, B, C>(consume first: Pair<A, B>, consume second: Pair<B, C>) -> Chain<A, B, C> {
+    Chain { first: first, second: second }
+}
+
+/// Fallible conversions retain the caller's error type in each direction.
+pub type Checked<A, B, E> {
+    encode: fn(A) -> Result<B, E>;
+    decode: fn(B) -> Result<A, E>;
+}
+
+pub fn checked<A, B, E>(consume encode: fn(A) -> Result<B, E>, consume decode: fn(B) -> Result<A, E>) -> Checked<A, B, E> {
+    Checked { encode: encode, decode: decode }
+}
+
+impl<A, B, E> Checked<A, B, E> {
+    pub fn forward(self, a: A) -> Result<B, E> {
+        self.encode(a)
+    }
+    pub fn backward(self, b: B) -> Result<A, E> {
+        self.decode(b)
+    }
+    pub fn normalize(self, a: A) -> Result<A, E> {
+        match self.encode(a) {
+            .Err(error) => .Err(error),
+            .Ok(b) => self.decode(b),
+        }
+    }
+}

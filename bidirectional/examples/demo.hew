@@ -1,0 +1,20 @@
+import hew.bidirectional;
+
+fn up(n: i64) -> i64 {
+    n + 1
+}
+
+fn down(n: i64) -> i64 {
+    n - 1
+}
+
+fn main() {
+    let offset = bidirectional.pair(up, down);
+    assert(offset.backward(5) == 4);
+    println(offset.forward(4));
+}
+
+#[test]
+fn example() {
+    main();
+}

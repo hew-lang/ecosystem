@@ -1,0 +1,66 @@
+//! Executable predicates. Each macro evaluates its condition once and returns a Result.
+pub enum Kind {
+    Precondition;
+    Postcondition;
+    Invariant;
+}
+
+pub type Violation {
+    kind: Kind;
+    condition: string;
+}
+
+impl Display for Violation {
+    fn fmt(self) -> string {
+        let name = match self.kind {
+            .Precondition => "precondition",
+            .Postcondition => "postcondition",
+            .Invariant => "invariant",
+        };
+        f"{name} failed: {self.condition}"
+    }
+}
+
+pub fn verify(ok: bool, kind: Kind, condition: string) -> Result<(), Violation> {
+    if ok {
+        return .Ok(());
+    }
+    .Err(Violation { kind: kind, condition: condition })
+}
+
+pub macro requires {
+    ($test:expr) => expr { verify($test, Kind.Precondition, stringify!($test)) }
+}
+
+pub macro ensures {
+    ($test:expr) => expr { verify($test, Kind.Postcondition, stringify!($test)) }
+}
+
+pub macro invariant {
+    ($test:expr) => expr { verify($test, Kind.Invariant, stringify!($test)) }
+}
+
+/// Keep a value only when it satisfies the named invariant.
+pub fn check<T>(value: T, name: string, valid: fn(T) -> bool) -> Result<T, Violation> {
+    if valid(value) {
+        return .Ok(value);
+    }
+    .Err(Violation { kind: .Invariant, condition: name })
+}
+
+/// Short-circuit predicate composition.
+pub fn both<T>(value: T, first: fn(T) -> bool, second: fn(T) -> bool) -> bool {
+    first(value) && second(value)
+}
+
+/// Run the transformation only after the precondition succeeds.
+pub fn transform<T, U>(value: T, name: string, before: fn(T) -> bool, change: fn(T) -> U, post: fn(T, U) -> bool) -> Result<U, Violation> {
+    if !before(value) {
+        return .Err(Violation { kind: .Precondition, condition: name });
+    }
+    let next = change(value);
+    if !post(value, next) {
+        return .Err(Violation { kind: .Postcondition, condition: name });
+    }
+    .Ok(next)
+}

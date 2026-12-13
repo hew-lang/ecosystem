@@ -1,0 +1,41 @@
+import hew.tournament;
+
+fn double(n: i64) -> i64 {
+    n * 2
+}
+
+fn add(n: i64) -> i64 {
+    n + n
+}
+
+fn equal(a: i64, b: i64) -> bool {
+    a == b
+}
+
+#[test]
+fn compare() {
+    let suite = tournament.reference([0, 1, 4], double);
+    let good = tournament.evaluate("add", suite, add, equal);
+    let bad = tournament.evaluate("identity", suite, |n: i64| n, equal);
+    assert(bad.first_failure.expect("first failure") == 1);
+    assert(bad.passed == 1);
+    assert(good.first_failure.is_none());
+    assert(tournament.fastest([bad, good]).expect("winner").name == "add");
+    let ordered = tournament.rank([bad, good], |a: tournament.Score, b: tournament.Score| a.passed > b.passed);
+    assert(ordered[0].name == "add" && ordered[1].name == "identity");
+}
+
+#[test]
+fn no_vacuous_winner() {
+    let empty: Vec<i64> = [];
+    let suite = tournament.reference(empty, double);
+    let result = tournament.evaluate("add", suite, add, equal);
+    assert(tournament.fastest([result]).is_none());
+}
+
+#[test]
+fn custom_acceptance() {
+    let suite = tournament.reference([0, 1, 4], double);
+    let candidate = tournament.evaluate("add", suite, add, equal);
+    assert(tournament.winner([candidate], |s: tournament.Score| s.total > 3).is_none());
+}

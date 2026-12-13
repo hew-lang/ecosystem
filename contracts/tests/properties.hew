@@ -1,0 +1,46 @@
+import hew.contracts;
+import hew.contracts.{requires, ensures, invariant};
+
+fn positive(x: i64) -> bool {
+    x > 0
+}
+
+fn even(x: i64) -> bool {
+    x % 2 == 0
+}
+
+#[test]
+fn conditions() {
+    let n = 3;
+    assert(contracts.both(4, positive, even));
+    assert(!contracts.both(n, positive, even));
+    assert(contracts.check(-1, "positive", positive).is_err());
+    assert(requires!(n > 1).is_ok());
+    assert(ensures!(n == 3).is_ok());
+    match invariant!(n < 0) {
+        .Err(error) => assert(!error.condition.is_empty()),
+        _ => panic("missed violation"),
+    }
+}
+
+#[test]
+fn transformations() {
+    assert(contracts.transform(3, "increment", positive, |x: i64| x + 1, |a: i64, b: i64| b > a).is_ok());
+    assert(contracts.transform(0, "increment", positive, |x: i64| x + 1, |a: i64, b: i64| b > a).is_err());
+    assert(contracts.transform(3, "increment", positive, |x: i64| x - 1, |a: i64, b: i64| b > a).is_err());
+}
+
+#[test]
+fn violation_details() {
+    let size = -1;
+    match requires!(size > 0) {
+        .Err(error) => {
+            assert(error.condition == "size > 0");
+            match error.kind {
+                .Precondition => {}
+                _ => panic("wrong category"),
+            }
+        }
+        _ => panic("missing requirement"),
+    }
+}

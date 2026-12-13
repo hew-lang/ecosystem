@@ -1,0 +1,81 @@
+//! Compare trusted synchronous implementations against precomputed examples.
+//! Timing includes equality checks. Use hew bench for calibrated measurements.
+
+pub type Case<A, B> {
+    input: A;
+    expected: B;
+}
+
+pub type Score {
+    name: string;
+    total: i64;
+    passed: i64;
+    first_failure: Option<i64>;
+    elapsed_ns: i64;
+}
+
+/// Compute reference answers once, outside the timed section.
+pub fn reference<A, B>(inputs: Vec<A>, oracle: fn(A) -> B) -> Vec<Case<A, B>> {
+    var cases: Vec<Case<A, B>> = [];
+    for input in inputs {
+        cases.push(Case { input: input, expected: oracle(input) });
+    }
+    cases
+}
+
+/// Evaluate one candidate on all cases, including after a mismatch.
+pub fn evaluate<A, B>(name: string, cases: Vec<Case<A, B>>, candidate: fn(A) -> B, same: fn(B, B) -> bool) -> Score {
+    var passed = 0;
+    var first: Option<i64> = .None;
+    let start = instant.now();
+    for i in 0..cases.len() {
+        let item = cases[i];
+        if same(candidate(item.input), item.expected) {
+            passed += 1;
+        } else if first.is_none() {
+            first = .Some(i);
+        }
+    }
+    let elapsed = start.elapsed().nanos();
+    Score { name: name, total: cases.len(), passed: passed, first_failure: first, elapsed_ns: elapsed }
+}
+
+/// Stable insertion order for ties. Supply a strict preference.
+pub fn rank(var scores: Vec<Score>, better: fn(Score, Score) -> bool) -> Vec<Score> {
+    for i in 1..scores.len() {
+        let item = scores[i];
+        var j = i;
+        while j > 0 && better(item, scores[j - 1]) {
+            scores[j] = scores[j - 1];
+            j -= 1;
+        }
+        scores[j] = item;
+    }
+    scores
+}
+
+/// Choose the fastest qualifying candidate, breaking ties in input order.
+pub fn winner(scores: Vec<Score>, accept: fn(Score) -> bool) -> Option<Score> {
+    var best: Option<Score> = .None;
+    for score in scores {
+        if !accept(score) {
+            continue;
+        }
+        match best {
+            .None => {
+                best = .Some(score);
+            }
+            .Some(old) => {
+                if score.elapsed_ns < old.elapsed_ns {
+                    best = .Some(score);
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Only candidates passing a nonempty suite are eligible. Use the same suite for all.
+pub fn fastest(scores: Vec<Score>) -> Option<Score> {
+    winner(scores, |s: Score| s.total > 0 && s.passed == s.total)
+}

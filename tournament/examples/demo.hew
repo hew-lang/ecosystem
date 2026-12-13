@@ -1,0 +1,25 @@
+import hew.tournament;
+
+fn double(n: i64) -> i64 {
+    n * 2
+}
+
+fn add(n: i64) -> i64 {
+    n + n
+}
+
+fn equal(a: i64, b: i64) -> bool {
+    a == b
+}
+
+fn main() {
+    let suite = tournament.reference([0, 1, 4], double);
+    let score = tournament.evaluate("add", suite, add, equal);
+    assert(score.passed == 3);
+    println(f"{score.name} passed {score.passed} cases");
+}
+
+#[test]
+fn example() {
+    main();
+}

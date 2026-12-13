@@ -1,0 +1,15 @@
+import std.bench;
+import hew.bidirectional;
+
+fn up(n: i64) -> i64 {
+    n + 1
+}
+
+fn down(n: i64) -> i64 {
+    n - 1
+}
+
+#[bench]
+fn bidirectional_cost(b: bench.Bencher) {
+    b.iter(|| bidirectional.pair(up, down).normalize(15));
+}

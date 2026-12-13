@@ -1,0 +1,27 @@
+import hew.repair;
+
+fn allowed(a: i64, b: i64) -> bool {
+    b >= 0 && b <= a
+}
+
+fn loss(a: i64, b: i64) -> i64 {
+    a - b
+}
+
+fn equal(a: i64, b: i64) -> bool {
+    a == b
+}
+
+fn main() {
+    let small = repair.propose(8, "small", |n: i64| n - 2, allowed, loss);
+    let large = repair.propose(8, "large", |n: i64| n - 5, allowed, loss);
+    let winner = repair.cheapest([large, small]).expect("feasible");
+    let next = repair.apply(8, winner, equal, allowed).expect("valid");
+    assert(next == 6);
+    println(winner.policy);
+}
+
+#[test]
+fn example() {
+    main();
+}

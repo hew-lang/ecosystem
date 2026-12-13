@@ -1,0 +1,23 @@
+import hew.contracts;
+import hew.contracts.{requires};
+
+fn positive(x: i64) -> bool {
+    x > 0
+}
+
+fn even(x: i64) -> bool {
+    x % 2 == 0
+}
+
+fn main() {
+    let n = 6;
+    assert(contracts.both(n, positive, even));
+    assert(requires!(n > 0).is_ok());
+    let checked = contracts.check(n, "positive", positive).expect("invalid");
+    println(checked);
+}
+
+#[test]
+fn example() {
+    main();
+}

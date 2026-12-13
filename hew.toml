@@ -4,6 +4,9 @@
 [workspace]
 members = [
     "auth/oauth",
+    "bidirectional",
+    "choices",
+    "contracts",
     "dag",
     "db/mongodb",
     "db/mysql",
@@ -12,11 +15,14 @@ members = [
     "db/sql",
     "db/sqlite",
     "image/magick",
+    "lenses",
     "math/stats",
     "metrics",
     "net/http",
     "queue/mqtt",
     "queue/nats",
+    "repair",
     "storage/s3",
     "template",
+    "tournament",
 ]

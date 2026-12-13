@@ -1,0 +1,19 @@
+import hew.choices;
+
+fn product(a: i64, b: i64) -> i64 {
+    a * b
+}
+
+fn main() {
+    let x = choices.dimension("price", [2, 5]);
+    let squares = choices.combine(x, x, 4, product);
+    assert(squares.complete && squares.rows.len() == 2);
+    for row in squares.rows {
+        println(row.value);
+    }
+}
+
+#[test]
+fn example() {
+    main();
+}

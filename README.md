@@ -2,9 +2,8 @@
 
 Hew is a statically typed language whose concurrency is built from actors:
 state is owned by an actor, and callers reach it through a `receive fn` call.
-This repository holds the official Hew packages — thin, typed wrappers over the
-databases, brokers, and services a service usually needs, each one small enough
-to read in a sitting.
+This repository holds official Hew packages for working with values, testing
+implementations and connecting to databases, brokers and other services.
 
 ## Packages
 
@@ -15,6 +14,12 @@ Check a package's published versions with `hew info <PACKAGE>`.
 | Package | Directory | What it gives you |
 | --- | --- | --- |
 | `hew.auth.oauth` | `auth/oauth` | OAuth 2.0 client: PKCE authorization code, state validation, client credentials, refresh |
+| [`hew.bidirectional`](bidirectional/README.md) | `bidirectional` | Reversible conversions and round-trip checks |
+| [`hew.choices`](choices/README.md) | `choices` | Bounded correlated alternatives and candidate selection |
+| [`hew.contracts`](contracts/README.md) | `contracts` | Executable contracts and checked transformations |
+| [`hew.lenses`](lenses/README.md) | `lenses` | Composable immutable updates and lens laws |
+| [`hew.repair`](repair/README.md) | `repair` | Validated change plans and cost-based selection |
+| [`hew.tournament`](tournament/README.md) | `tournament` | Correctness and timing comparisons for trusted functions |
 | `hew.dag` | `dag` | Runtime DAG parsing, validation, topological sort, and dependency-ordered routing |
 | `hew.db.mongodb` | `db/mongodb` | MongoDB client with typed errors and JSON document queries |
 | `hew.db.mysql` | `db/mysql` | MySQL client with typed errors and query snapshots |

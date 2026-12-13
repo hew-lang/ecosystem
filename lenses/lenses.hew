@@ -1,0 +1,66 @@
+//! Immutable focus and replacement. Setters must preserve unrelated fields.
+pub type Lens<S, A> {
+    read: fn(S) -> A;
+    write: fn(S, A) -> S;
+}
+
+pub fn focus<S, A>(consume read: fn(S) -> A, consume write: fn(S, A) -> S) -> Lens<S, A> {
+    Lens { read: read, write: write }
+}
+
+impl<S, A> Lens<S, A> {
+    pub fn get(self, source: S) -> A {
+        self.read(source)
+    }
+    pub fn put(self, source: S, value: A) -> S {
+        self.write(source, value)
+    }
+    pub fn update(self, source: S, change: fn(A) -> A) -> S {
+        self.write(source, change(self.read(source)))
+    }
+
+    /// Sample get-put, put-get and put-put laws.
+    pub fn lawful(self, source: S, a: A, b: A, same_source: fn(S, S) -> bool, same_focus: fn(A, A) -> bool) -> bool {
+        let once = self.write(source, a);
+        same_source(self.write(source, self.read(source)), source) && same_focus(self.read(once), a) && same_source(self.write(once, b), self.write(source, b))
+    }
+}
+
+pub type Nested<S, A, B> {
+    outer: Lens<S, A>;
+    inner: Lens<A, B>;
+}
+
+impl<S, A, B> Nested<S, A, B> {
+    pub fn get(self, source: S) -> B {
+        self.inner.get(self.outer.get(source))
+    }
+    pub fn put(self, source: S, value: B) -> S {
+        self.outer.put(source, self.inner.put(self.outer.get(source), value))
+    }
+    pub fn update(self, source: S, change: fn(B) -> B) -> S {
+        self.put(source, change(self.get(source)))
+    }
+}
+
+/// Compose two focuses without copying either callback.
+pub fn compose<S, A, B>(consume outer: Lens<S, A>, consume inner: Lens<A, B>) -> Nested<S, A, B> {
+    Nested { outer: outer, inner: inner }
+}
+
+/// Optional indexed update. Reject negative and missing indices.
+pub fn at<T>(var values: Vec<T>, index: i64, change: fn(T) -> T) -> Option<Vec<T>> {
+    if index < 0 || index >= values.len() {
+        return .None;
+    }
+    values[index] = change(values[index]);
+    .Some(values)
+}
+
+pub fn each<S, A>(lens: Lens<S, A>, sources: Vec<S>, change: fn(A) -> A) -> Vec<S> {
+    var result: Vec<S> = [];
+    for item in sources {
+        result.push(lens.update(item, change));
+    }
+    result
+}

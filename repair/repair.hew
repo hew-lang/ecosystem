@@ -1,0 +1,76 @@
+//! Explicit candidate repairs. Validators compare original and replacement,
+//! so they can protect fields as well as check the resulting value.
+
+pub type Plan<T> {
+    policy: string;
+    original: T;
+    proposed: T;
+    cost: i64;
+}
+
+pub enum Conflict {
+    Rejected;
+    NegativeCost;
+    Stale;
+}
+
+pub fn error_message(error: Conflict) -> string {
+    match error {
+        .Rejected => "repair violates a constraint",
+        .NegativeCost => "cost must be nonnegative",
+        .Stale => "source changed since planning",
+    }
+}
+
+impl Display for Conflict {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+/// Estimate cost only for feasible candidates.
+pub fn propose<T>(source: T, policy: string, change: fn(T) -> T, valid: fn(T, T) -> bool, cost: fn(T, T) -> i64) -> Result<Plan<T>, Conflict> {
+    let candidate = change(source);
+    if !valid(source, candidate) {
+        return .Err(.Rejected);
+    }
+    let amount = cost(source, candidate);
+    if amount < 0 {
+        return .Err(.NegativeCost);
+    }
+    .Ok(Plan { policy: policy, original: source, proposed: candidate, cost: amount })
+}
+
+/// Retain the first feasible plan of minimum cost. Failures remain with the caller.
+pub fn cheapest<T>(trials: Vec<Result<Plan<T>, Conflict>>) -> Option<Plan<T>> {
+    var best: Option<Plan<T>> = .None;
+    for trial in trials {
+        match trial {
+            .Err(_) => {}
+            .Ok(candidate) => {
+                match best {
+                    .None => {
+                        best = .Some(candidate);
+                    }
+                    .Some(old) => {
+                        if candidate.cost < old.cost {
+                            best = .Some(candidate);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Revalidate at application time. Return a replacement, never mutate the source.
+pub fn apply<T>(current: T, plan: Plan<T>, same: fn(T, T) -> bool, valid: fn(T, T) -> bool) -> Result<T, Conflict> {
+    if !same(current, plan.original) {
+        return .Err(.Stale);
+    }
+    if !valid(current, plan.proposed) {
+        return .Err(.Rejected);
+    }
+    .Ok(plan.proposed)
+}

@@ -1,0 +1,110 @@
+//! Eager finite alternatives. Equal decision names refer to the same ordered
+//! domain. Use distinct names for independent decisions.
+
+pub type Binding {
+    name: string;
+    index: i64;
+}
+
+pub type Row<T> {
+    value: T;
+    bindings: Vec<Binding>;
+}
+
+pub type Choice<T> {
+    rows: Vec<Row<T>>;
+    complete: bool;
+}
+
+/// Build one alternative per index, retaining duplicate values.
+pub fn dimension<T>(name: string, values: Vec<T>) -> Choice<T> {
+    var rows: Vec<Row<T>> = [];
+    for i in 0..values.len() {
+        rows.push(Row { value: values[i], bindings: [Binding { name: name, index: i }] });
+    }
+    Choice { rows: rows, complete: true }
+}
+
+pub fn map<T, U>(source: Choice<T>, transform: fn(T) -> U) -> Choice<U> {
+    var rows: Vec<Row<U>> = [];
+    for row in source.rows {
+        rows.push(Row { value: transform(row.value), bindings: row.bindings });
+    }
+    Choice { rows: rows, complete: source.complete }
+}
+
+pub fn filter<T>(source: Choice<T>, keep: fn(T) -> bool) -> Choice<T> {
+    var rows: Vec<Row<T>> = [];
+    for row in source.rows {
+        if keep(row.value) {
+            rows.push(row);
+        }
+    }
+    Choice { rows: rows, complete: source.complete }
+}
+
+// Merge compatible assignments, retaining each decision exactly once.
+fn merge(var left: Vec<Binding>, right: Vec<Binding>) -> Option<Vec<Binding>> {
+    for b in right {
+        var known = false;
+        for a in left {
+            if a.name == b.name {
+                if a.index != b.index {
+                    return .None;
+                }
+                known = true;
+                break;
+            }
+        }
+        if !known {
+            left.push(b);
+        }
+    }
+    .Some(left)
+}
+
+/// Budget counts examined pairs, including incompatible assignments.
+pub fn combine<A, B, C>(left: Choice<A>, right: Choice<B>, budget: i64, join: fn(A, B) -> C) -> Choice<C> {
+    var rows: Vec<Row<C>> = [];
+    var examined = 0;
+    for a in left.rows {
+        for b in right.rows {
+            if examined >= budget {
+                return Choice { rows: rows, complete: false };
+            }
+            examined += 1;
+            if let .Some(keys) = merge(a.bindings, b.bindings) {
+                rows.push(Row { value: join(a.value, b.value), bindings: keys });
+            }
+        }
+    }
+    Choice { rows: rows, complete: left.complete && right.complete }
+}
+
+pub type Selection<T> {
+    best: Option<Row<T>>;
+    complete: bool;
+}
+
+/// Select the first best row under a strict ordering. A prefix winner is provisional.
+pub fn choose<T>(source: Choice<T>, budget: i64, better: fn(T, T) -> bool) -> Selection<T> {
+    var best: Option<Row<T>> = .None;
+    var examined = 0;
+    for row in source.rows {
+        if examined >= budget {
+            return Selection { best: best, complete: false };
+        }
+        examined += 1;
+        match best {
+            .None => {
+                best = .Some(row);
+            }
+            .Some(old) => {
+                if better(row.value, old.value) {
+                    best = .Some(row);
+                }
+            }
+        }
+    }
+    Selection { best: best, complete: source.complete }
+}

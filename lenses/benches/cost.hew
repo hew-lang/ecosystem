@@ -1,0 +1,20 @@
+import std.bench;
+import hew.lenses;
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+fn read_x(p: Point) -> i64 {
+    p.x
+}
+
+fn write_x(p: Point, x: i64) -> Point {
+    Point { x: x, y: p.y }
+}
+
+#[bench]
+fn lenses_cost(b: bench.Bencher) {
+    b.iter(|| lenses.focus(read_x, write_x).put(Point { x: 3, y: 4 }, 9));
+}

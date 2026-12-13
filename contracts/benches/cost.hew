@@ -1,0 +1,15 @@
+import std.bench;
+import hew.contracts;
+
+fn positive(x: i64) -> bool {
+    x > 0
+}
+
+fn even(x: i64) -> bool {
+    x % 2 == 0
+}
+
+#[bench]
+fn contracts_cost(b: bench.Bencher) {
+    b.iter(|| contracts.both(42, positive, even));
+}

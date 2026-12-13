@@ -1,0 +1,27 @@
+import hew.lenses;
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+fn read_x(p: Point) -> i64 {
+    p.x
+}
+
+fn write_x(p: Point, x: i64) -> Point {
+    Point { x: x, y: p.y }
+}
+
+fn main() {
+    let point = Point { x: 3, y: 8 };
+    let x = lenses.focus(read_x, write_x);
+    let moved = x.update(point, |n: i64| n + 2);
+    assert(moved.y == 8 && point.x == 3);
+    println(moved.x);
+}
+
+#[test]
+fn example() {
+    main();
+}

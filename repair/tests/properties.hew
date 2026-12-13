@@ -1,0 +1,33 @@
+import hew.repair;
+
+fn allowed(a: i64, b: i64) -> bool {
+    b >= 0 && b <= a
+}
+
+fn loss(a: i64, b: i64) -> i64 {
+    a - b
+}
+
+fn equal(a: i64, b: i64) -> bool {
+    a == b
+}
+
+#[test]
+fn conflicts() {
+    let trial = repair.propose(5, "reduce", |n: i64| n - 1, allowed, loss).expect("trial");
+    match repair.apply(6, trial, equal, allowed) {
+        .Err(.Stale) => {}
+        _ => panic("stale source"),
+    }
+    assert(repair.apply(5, trial, equal, |a: i64, b: i64| b == a).is_err());
+    assert(repair.propose(5, "cost", |n: i64| n - 1, allowed, |a: i64, b: i64| b - a).is_err());
+}
+
+#[test]
+fn feasible_ties() {
+    let bad = repair.propose(0, "bad", |n: i64| n - 1, allowed, loss);
+    assert(repair.cheapest([bad]).is_none());
+    let a = repair.propose(7, "first", |n: i64| n - 2, allowed, loss);
+    let b = repair.propose(7, "second", |n: i64| n - 2, allowed, loss);
+    assert(repair.cheapest([bad, a, b]).expect("best").policy == "first");
+}

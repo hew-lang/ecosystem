@@ -1,0 +1,12 @@
+import std.bench;
+import hew.choices;
+
+fn product(a: i64, b: i64) -> i64 {
+    a * b
+}
+
+#[bench]
+fn choices_cost(b: bench.Bencher) {
+    let x = choices.dimension("x", [2, 3, 4, 5]);
+    b.iter(|| choices.combine(x, x, 16, product));
+}

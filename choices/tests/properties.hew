@@ -1,0 +1,34 @@
+import hew.choices;
+
+fn product(a: i64, b: i64) -> i64 {
+    a * b
+}
+
+#[test]
+fn derived_correlation() {
+    let x = choices.dimension("x", [2, 5]);
+    let y = choices.dimension("y", [2, 5]);
+    let independent = choices.combine(x, y, 4, product);
+    assert(independent.complete && independent.rows.len() == 4);
+    let derived = choices.map(x, |v: i64| v + 1);
+    let joined = choices.combine(independent, derived, 8, product);
+    assert(joined.rows.len() == 4);
+    assert(joined.rows[0].value == 12);
+    assert(joined.rows[3].value == 150);
+    assert(joined.rows[3].bindings.len() == 2);
+    let small = choices.filter(joined, |v: i64| v < 100);
+    let winner = choices.choose(small, 4, |a: i64, b: i64| a > b);
+    assert(winner.best.expect("maximum").value == 60 && winner.complete);
+}
+
+#[test]
+fn bounded_search() {
+    let x = choices.dimension("x", [2, 5]);
+    let limited = choices.combine(x, x, 3, product);
+    assert(!limited.complete && limited.rows.len() == 1);
+    assert(!choices.choose(limited, 5, |a: i64, b: i64| a < b).complete);
+    let empty = choices.choose(x, 0, |a: i64, b: i64| a < b);
+    assert(empty.best.is_none() && !empty.complete);
+    let duplicates = choices.dimension("dup", [3, 3]);
+    assert(choices.combine(duplicates, duplicates, 4, product).rows.len() == 2);
+}
