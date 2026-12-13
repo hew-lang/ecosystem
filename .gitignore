@@ -2,6 +2,10 @@
 # Cargo.lock is tracked; see docs/toolchain.md.
 target/
 
+# Python bytecode
+__pycache__/
+*.py[cod]
+
 # Editor directories
 .vscode/
 .idea/
