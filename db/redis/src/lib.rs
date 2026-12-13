@@ -873,116 +873,85 @@ pub unsafe extern "C" fn hew_redis_publish(
     int_reply(c.inner.publish(ch, m), "PUBLISH")
 }
 
-/// # Safety
-/// Each string argument must be null (the empty string) or a live managed
-/// Hew string handle, and each bytes argument must name a valid Hew bytes
-/// triple. Handle arguments must originate from this module.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_subscribe_once(
-    c: i64,
-    ch: *const HewString,
-    timeout_ms: i64,
-) -> i64 {
-    let Some(c) = connection(c) else {
-        return register(
-            StringResult {
-                status: -1,
-                value: None,
-            },
-            &STRING_RESULTS,
-        );
-    };
-    // SAFETY: the channel is a managed handle borrowed for this call.
-    let ch = unsafe { string_as_str(ch) };
+/// A complete, owned reply that Hew can drop even if the caller cancelled
+/// while the blocking pool was waiting for Redis.
+#[repr(C)]
+#[derive(Debug)]
+pub struct SubscriptionReply {
+    kind: i32,
+    message: *mut HewString,
+    value: BytesTriple,
+}
+
+fn subscribe_once(handle: i64, channel: &str, timeout_ms: i64) -> Result<Vec<u8>, ErrorState> {
     if timeout_ms <= 0 {
-        set_error(ErrorKind::InvalidInput, "timeout must be positive");
-        return register(
-            StringResult {
-                status: -1,
-                value: None,
-            },
-            &STRING_RESULTS,
-        );
+        return Err(ErrorState {
+            kind: ErrorKind::InvalidInput,
+            message: "timeout must be positive".to_owned(),
+        });
     }
-    let url = {
-        let Ok(c) = c.lock() else {
-            set_error(ErrorKind::Connection, "Redis connection is unavailable");
-            return register(
-                StringResult {
-                    status: -1,
-                    value: None,
-                },
-                &STRING_RESULTS,
-            );
-        };
-        c.url.clone()
-    };
-    let client = match redis::Client::open(url.as_str()) {
-        Ok(v) => v,
-        Err(e) => {
-            command_error("SUBSCRIBE", &e);
-            return register(
-                StringResult {
-                    status: -1,
-                    value: None,
-                },
-                &STRING_RESULTS,
-            );
+    let connection = connection(handle).ok_or_else(|| ErrorState {
+        kind: ErrorKind::Closed,
+        message: "Redis connection is closed".to_owned(),
+    })?;
+    let url = connection
+        .lock()
+        .map_err(|_| ErrorState {
+            kind: ErrorKind::Connection,
+            message: "Redis connection is unavailable".to_owned(),
+        })?
+        .url
+        .clone();
+    let failure = |error: redis::RedisError| {
+        if error.is_timeout() {
+            ErrorState {
+                kind: ErrorKind::Timeout,
+                message: format!("Redis subscription timed out after {timeout_ms} ms"),
+            }
+        } else {
+            ErrorState {
+                kind: ErrorKind::Command,
+                message: format!("Redis SUBSCRIBE failed: {error}"),
+            }
         }
     };
-    let mut connection = match client.get_connection() {
-        Ok(v) => v,
-        Err(e) => {
-            command_error("SUBSCRIBE", &e);
-            return register(
-                StringResult {
-                    status: -1,
-                    value: None,
-                },
-                &STRING_RESULTS,
-            );
-        }
-    };
-    let mut pubsub = connection.as_pubsub();
     let timeout = Duration::from_millis(timeout_ms.cast_unsigned());
-    if let Err(e) = pubsub
-        .set_read_timeout(Some(timeout))
-        .and_then(|()| pubsub.subscribe(ch))
-    {
-        command_error("SUBSCRIBE", &e);
-        return register(
-            StringResult {
-                status: -1,
-                value: None,
-            },
-            &STRING_RESULTS,
-        );
-    }
-    match pubsub.get_message() {
-        Ok(message) => string_reply(message.get_payload::<Vec<u8>>().map(Some), "SUBSCRIBE"),
-        Err(error) if error.is_timeout() => {
-            set_error(
-                ErrorKind::Timeout,
-                format!("Redis subscription timed out after {timeout_ms} ms"),
-            );
-            register(
-                StringResult {
-                    status: 0,
-                    value: None,
-                },
-                &STRING_RESULTS,
-            )
-        }
-        Err(error) => {
-            command_error("SUBSCRIBE", &error);
-            register(
-                StringResult {
-                    status: -1,
-                    value: None,
-                },
-                &STRING_RESULTS,
-            )
-        }
+    let client = redis::Client::open(url.as_str()).map_err(failure)?;
+    let mut socket = client
+        .get_connection_with_timeout(timeout)
+        .map_err(failure)?;
+    socket.set_write_timeout(Some(timeout)).map_err(failure)?;
+    let mut pubsub = socket.as_pubsub();
+    pubsub.set_read_timeout(Some(timeout)).map_err(failure)?;
+    pubsub.subscribe(channel).map_err(failure)?;
+    pubsub
+        .get_message()
+        .and_then(|message| message.get_payload())
+        .map_err(failure)
+}
+
+/// # Safety
+/// The channel must be null or a live managed Hew string for the call.
+/// The connection handle must originate from this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hew_redis_subscription_reply(
+    connection: i64,
+    channel: *const HewString,
+    timeout_ms: i64,
+) -> SubscriptionReply {
+    // SAFETY: the channel is borrowed for the duration of this call.
+    let channel = unsafe { string_as_str(channel) };
+    match subscribe_once(connection, channel, timeout_ms) {
+        Ok(payload) => SubscriptionReply {
+            kind: ErrorKind::None as i32,
+            message: std::ptr::null_mut(),
+            value: owned_bytes(&payload),
+        },
+        Err(error) => SubscriptionReply {
+            kind: error.kind as i32,
+            message: string_from_str(&error.message),
+            value: empty_bytes(),
+        },
     }
 }
 
@@ -1222,6 +1191,22 @@ mod tests {
         assert!(message.is_null());
         // SAFETY: null is the canonical empty string and reads as empty.
         assert_eq!(unsafe { string_as_str(message) }, "");
+    }
+
+    #[test]
+    fn subscription_failure_owns_its_diagnostic() {
+        // SAFETY: null denotes the empty channel. A closed handle is rejected.
+        let reply = unsafe { hew_redis_subscription_reply(0, std::ptr::null(), 100) };
+        clear_error();
+        assert_eq!(reply.kind, ErrorKind::Closed as i32);
+        assert_eq!(reply.value.len, 0);
+        assert_eq!(
+            // SAFETY: the reply owns this string until the release below.
+            unsafe { string_as_str(reply.message) },
+            "Redis connection is closed"
+        );
+        // SAFETY: this test is the sole owner of the returned message.
+        unsafe { string_release(reply.message) };
     }
 
     #[test]

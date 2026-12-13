@@ -96,12 +96,15 @@ fn client_actor() -> redis.Conn {
     spawn redis.Conn { options: redis.Options { url: "redis://127.0.0.1:6379/" } }
 }
 
-actor DelayedPublisher {
-    let client: redis.Conn;
-
-    receive fn publish(channel: string, message: bytes) {
-        sleep(50ms);
-        let _ = client.publish(channel, message);
+fn publish_when_subscribed(client: redis.Conn, channel: string, message: bytes) {
+    // Redis reports zero until SUBSCRIBE has taken effect. Retry only
+    // undelivered messages and stop as soon as the subscriber accepts one.
+    loop {
+        match client.publish(channel, message) {
+            .Ok(0) => sleep(1ms),
+            .Ok(1) => return,
+            _ => assert(false),
+        }
     }
 }
 
@@ -262,10 +265,20 @@ fn pipeline_executes_or_reports_command_error() {
 fn pubsub_preserves_binary_messages_and_times_out_typed() {
     let subscriber = client_actor();
     let publisher = client_actor();
-    let delayed = spawn DelayedPublisher { client: publisher };
-    let _ = mailbox(delayed, on_full: .Reject).publish("hew:redis:beta:channel", nul_value());
-    assert_bytes_result(subscriber.subscribe_once("hew:redis:beta:channel", 1000), nul_value());
-    assert_error(subscriber.subscribe_once("hew:redis:beta:timeout", 1));
+    let channel = "hew:redis:beta:channel";
+    scope within 3s {
+        let delivery = fork publish_when_subscribed(publisher, channel, nul_value());
+        assert_bytes_result(subscriber.subscribe_once(channel, 1000), nul_value());
+        await delivery;
+    };
+    match subscriber.subscribe_once("hew:redis:beta:timeout", 10) {
+        .Err(.Failed(.Timeout(message))) => assert(!message.is_empty()),
+        _ => assert(false),
+    }
+    match subscriber.subscribe_once(channel, 0) {
+        .Err(.Failed(.InvalidInput(message))) => assert(!message.is_empty()),
+        _ => assert(false),
+    }
     assert_i64(publisher.publish("hew:redis:beta:no-subscribers", binary("message")), 0);
     stop(subscriber);
     stopped(subscriber);

@@ -71,7 +71,9 @@ check: deps
 # `hew test` finds every #[test] below each package: inline module tests,
 # tests/, and the test in each example that runs it.
 test: deps
-	"$(HEW)" test $(filter-out $(NATIVE_PACKAGES),$(PACKAGES))
+	"$(HEW)" test $(filter-out $(NATIVE_PACKAGES) db/redis,$(PACKAGES))
+	# A blocking subscription would starve its publisher on a single worker.
+	HEW_WORKERS=1 "$(HEW)" test db/redis
 
 test-native: deps
 	"$(HEW)" test $(NATIVE_PACKAGES)
