@@ -21,7 +21,7 @@ fn main() {
     let winner = repair.cheapest([large, small]).expect("feasible");
     let next = repair.apply(8, winner, equal, allowed).expect("valid");
     assert(next == 6);
-    println(winner.policy);
+    println(winner.policy());
 }
 ```
 
@@ -32,7 +32,7 @@ The example prints `small`. Both policies reduce the same starting value. The sm
 3. Pass trials for the same source to `cheapest(trials)`. It skips failures, keeps the first minimum and returns `None` if every trial failed.
 4. Call `apply(current, plan, same, valid)` to get the replacement value. A changed source produces `Stale`. The validator runs again before acceptance.
 
-A plan carries `policy`, `original`, `proposed` and `cost`. Include a revision in your equality check if a change followed by a reversal must invalidate older plans. Keep callbacks side-effect free and perform any write under the owner's concurrency rules.
+Inspect validated plans with `policy()`, `original()`, `proposed()` and `cost()`. To change a candidate or its cost, create a new proposal. Include a revision in your equality check if a change followed by a reversal must invalidate older plans. Keep callbacks side-effect free and perform any write under the owner's concurrency rules.
 
 The benchmark validates and prices one candidate.
 

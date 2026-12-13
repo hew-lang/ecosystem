@@ -8,7 +8,14 @@ pub type Binding {
 
 pub type Row<T> {
     value: T;
-    bindings: Vec<Binding>;
+    private bindings: Vec<Binding>;
+}
+
+impl<T> Row<T> {
+    /// An independent snapshot. Editing it cannot change the decision identities.
+    pub fn bindings(self) -> Vec<Binding> {
+        self.bindings
+    }
 }
 
 pub type Choice<T> {

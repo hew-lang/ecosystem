@@ -8,6 +8,11 @@ fn main() {
     let x = choices.dimension("price", [2, 5]);
     let squares = choices.combine(x, x, 4, product);
     assert(squares.complete && squares.rows.len() == 2);
+    let selection = choices.choose(squares, 2, |a: i64, b: i64| a < b);
+    assert(selection.complete);
+    let best = selection.best.expect("nonempty price list");
+    let key = best.bindings()[0];
+    assert(best.value == 4 && key.name == "price" && key.index == 0);
     for row in squares.rows {
         println(row.value);
     }

@@ -39,7 +39,8 @@ impl<S, A, B> Nested<S, A, B> {
         self.outer.put(source, self.inner.put(self.outer.get(source), value))
     }
     pub fn update(self, source: S, change: fn(B) -> B) -> S {
-        self.put(source, change(self.get(source)))
+        let focused = self.outer.get(source);
+        self.outer.put(source, self.inner.update(focused, change))
     }
 }
 

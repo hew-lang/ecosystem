@@ -39,3 +39,14 @@ fn custom_acceptance() {
     let candidate = tournament.evaluate("add", suite, add, equal);
     assert(tournament.winner([candidate], |s: tournament.Score| s.total > 3).is_none());
 }
+
+#[test]
+fn stable_ties() {
+    let first = tournament.Score { name: "first", total: 1, passed: 1, first_failure: .None, elapsed_ns: 2 };
+    let second = tournament.Score { name: "second", total: 1, passed: 1, first_failure: .None, elapsed_ns: 2 };
+    let slow = tournament.Score { name: "slow", total: 1, passed: 1, first_failure: .None, elapsed_ns: 3 };
+    let scores = [slow, first, second];
+    let ranked = tournament.rank(scores, |a: tournament.Score, b: tournament.Score| a.elapsed_ns < b.elapsed_ns);
+    assert(ranked[0].name == "first" && ranked[1].name == "second");
+    assert(tournament.fastest(scores).expect("tie").name == "first");
+}

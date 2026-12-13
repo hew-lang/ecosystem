@@ -8,7 +8,9 @@ implementations and connecting to databases, brokers and other services.
 ## Packages
 
 Every package uses a dotted name (`hew.math.stats`) and lives in the directory
-that matches it. Each `hew.toml` declares support for Hew 0.10 through 0.13.
+that matches it. The default package range declares support for Hew 0.10 through 0.13.
+Choices and repair require Hew 0.11.2 or later for private record fields
+and share the same upper bound. See each package’s `hew.toml` for its range.
 Check a package's published versions with `hew info <PACKAGE>`.
 
 | Package | Directory | What it gives you |

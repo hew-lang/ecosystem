@@ -37,6 +37,24 @@ class CheckCompatTest(unittest.TestCase):
         root = self.repository([">=0.10.0, <0.13.0"] * 2)
         self.assertEqual(check_compat.problems(root), [])
 
+    def test_private_fields_require_the_floor_and_common_ceiling(self):
+        readme = README + "Choices and repair require Hew 0.11.2 or later.\n"
+        root = self.repository([">=0.10.0, <0.13.0"], readme=readme)
+        for name in ("choices", "repair"):
+            package = root / name
+            package.mkdir()
+            (package / "hew.toml").write_text('hew = ">=0.11.2, <0.13.0"\n')
+            subprocess.run(["git", "-C", str(root), "add", name], check=True)
+        self.assertEqual(check_compat.problems(root), [])
+        (root / "toolchain.env").write_text("HEW_VERSION=0.11.1\n")
+        [error] = check_compat.problems(root)
+        self.assertIn("predates private fields", error)
+        (root / "toolchain.env").write_text("HEW_VERSION=0.12.0\n")
+        for invalid in (">=0.10.0, <0.13.0", ">=0.11.2, <0.14.0"):
+            (root / "repair/hew.toml").write_text(f'hew = "{invalid}"\n')
+            [error] = check_compat.problems(root)
+            self.assertIn("repair/hew.toml must declare", error)
+
     def test_differing_ranges_are_reported(self):
         root = self.repository(
             [">=0.10.0, <0.13.0", ">=0.10.0, <0.13.0", ">=0.10.0, <0.12.0"]

@@ -8,9 +8,22 @@ fn down(n: i64) -> i64 {
     n - 1
 }
 
+fn port(n: i64) -> Result<i64, string> {
+    if n < 1 || n > 65535 {
+        return .Err("invalid port");
+    }
+    .Ok(n)
+}
+
 fn main() {
     let offset = bidirectional.pair(up, down);
     assert(offset.backward(5) == 4);
+    let ports = bidirectional.checked(port, port);
+    assert(ports.normalize(443).expect("valid port") == 443);
+    match ports.forward(0) {
+        .Err(reason) => assert(reason == "invalid port"),
+        .Ok(_) => panic("accepted port zero"),
+    }
     println(offset.forward(4));
 }
 

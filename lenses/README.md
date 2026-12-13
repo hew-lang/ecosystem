@@ -19,6 +19,7 @@ fn write_x(p: Point, x: i64) -> Point {
 fn main() {
     let point = Point { x: 3, y: 8 };
     let x = lenses.focus(read_x, write_x);
+    assert(x.lawful(point, 5, 9, |p: Point, q: Point| p.x == q.x && p.y == q.y, |a: i64, b: i64| a == b));
     let moved = x.update(point, |n: i64| n + 2);
     assert(moved.y == 8 && point.x == 3);
     println(moved.x);
@@ -29,7 +30,7 @@ The example prints `5` and keeps the original point unchanged. Use `focus(read, 
 
 - `get(source)` reads the focus. `put(source, value)` returns the replacement source.
 - `update(source, change)` reads, transforms and writes the focus.
-- `compose(outer, inner)` consumes both lenses and returns a two-level `Nested` with the same three operations. It updates the inner value before rebuilding the outer source.
+- `compose(outer, inner)` consumes both lenses and returns a two-level `Nested` with the same three operations. An update reads the outer focus once. Composition accepts two base lenses. For deeper paths write a named getter and setter for one segment, since a `Nested` cannot itself be passed to `compose`.
 - `each(lens, sources, change)` updates each member of a vector. `at(values, index, change)` returns `None` for a negative or absent index.
 - `lawful(source, a, b, same_source, same_focus)` samples three laws. Writing back the observed focus should preserve the source. Reading after writing should recover the written value. A second write should supersede the first. Test representative inputs with application-specific equality.
 

@@ -29,5 +29,12 @@ fn feasible_ties() {
     assert(repair.cheapest([bad]).is_none());
     let a = repair.propose(7, "first", |n: i64| n - 2, allowed, loss);
     let b = repair.propose(7, "second", |n: i64| n - 2, allowed, loss);
-    assert(repair.cheapest([bad, a, b]).expect("best").policy == "first");
+    assert(repair.cheapest([bad, a, b]).expect("best").policy() == "first");
+}
+
+#[test]
+fn validated_plan_details() {
+    let trial = repair.propose(9, "reduce", |n: i64| n - 3, allowed, loss).expect("feasible");
+    assert(trial.original() == 9 && trial.proposed() == 6);
+    assert(trial.cost() == 3 && trial.policy() == "reduce");
 }

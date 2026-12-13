@@ -18,7 +18,7 @@ fn main() {
     let winner = repair.cheapest([large, small]).expect("feasible");
     let next = repair.apply(8, winner, equal, allowed).expect("valid");
     assert(next == 6);
-    println(winner.policy);
+    println(winner.policy());
 }
 
 #[test]

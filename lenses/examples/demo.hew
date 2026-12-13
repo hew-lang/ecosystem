@@ -16,6 +16,7 @@ fn write_x(p: Point, x: i64) -> Point {
 fn main() {
     let point = Point { x: 3, y: 8 };
     let x = lenses.focus(read_x, write_x);
+    assert(x.lawful(point, 5, 9, |p: Point, q: Point| p.x == q.x && p.y == q.y, |a: i64, b: i64| a == b));
     let moved = x.update(point, |n: i64| n + 2);
     assert(moved.y == 8 && point.x == 3);
     println(moved.x);

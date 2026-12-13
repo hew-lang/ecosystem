@@ -2,10 +2,25 @@
 //! so they can protect fields as well as check the resulting value.
 
 pub type Plan<T> {
-    policy: string;
-    original: T;
-    proposed: T;
-    cost: i64;
+    private policy: string;
+    private original: T;
+    private proposed: T;
+    private cost: i64;
+}
+
+impl<T> Plan<T> {
+    pub fn policy(self) -> string {
+        self.policy
+    }
+    pub fn original(self) -> T {
+        self.original
+    }
+    pub fn proposed(self) -> T {
+        self.proposed
+    }
+    pub fn cost(self) -> i64 {
+        self.cost
+    }
 }
 
 pub enum Conflict {

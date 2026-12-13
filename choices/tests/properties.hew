@@ -15,7 +15,7 @@ fn derived_correlation() {
     assert(joined.rows.len() == 4);
     assert(joined.rows[0].value == 12);
     assert(joined.rows[3].value == 150);
-    assert(joined.rows[3].bindings.len() == 2);
+    assert(joined.rows[3].bindings().len() == 2);
     let small = choices.filter(joined, |v: i64| v < 100);
     let winner = choices.choose(small, 4, |a: i64, b: i64| a > b);
     assert(winner.best.expect("maximum").value == 60 && winner.complete);
@@ -31,4 +31,21 @@ fn bounded_search() {
     assert(empty.best.is_none() && !empty.complete);
     let duplicates = choices.dimension("dup", [3, 3]);
     assert(choices.combine(duplicates, duplicates, 4, product).rows.len() == 2);
+}
+
+#[test]
+fn complete_empty_selection() {
+    let empty = choices.filter(choices.dimension("price", [2, 5]), |n: i64| n < 0);
+    let selection = choices.choose(empty, 0, |a: i64, b: i64| a < b);
+    assert(selection.complete && selection.best.is_none());
+}
+
+#[test]
+fn binding_snapshots_are_independent() {
+    let x = choices.dimension("price", [2]);
+    var snapshot = x.rows[0].bindings();
+    snapshot[0].index = 1;
+    let squares = choices.combine(x, x, 1, product);
+    let keys = squares.rows[0].bindings();
+    assert(keys.len() == 1 && keys[0].index == 0 && keys[0].name == "price");
 }

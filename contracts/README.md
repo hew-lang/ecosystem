@@ -17,6 +17,17 @@ fn main() {
     assert(contracts.both(n, positive, even));
     assert(requires!(n > 0).is_ok());
     let checked = contracts.check(n, "positive", positive).expect("invalid");
+    // The input is valid but the transformation fails the promised increase.
+    let trial = contracts.transform(n, "increase", positive, |x: i64| x - 1, |old: i64, next: i64| next > old);
+    match trial {
+        .Err(error) => {
+            match error.kind {
+                .Postcondition => assert(error.condition == "increase"),
+                _ => panic("unexpected violation"),
+            }
+        }
+        .Ok(_) => panic("expected a failed postcondition"),
+    }
     println(checked);
 }
 ```
