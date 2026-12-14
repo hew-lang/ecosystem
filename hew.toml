@@ -4,6 +4,7 @@
 [workspace]
 members = [
     "auth/oauth",
+    "contracts",
     "dag",
     "db/mongodb",
     "db/mysql",
@@ -19,4 +20,5 @@ members = [
     "queue/nats",
     "storage/s3",
     "template",
+    "tournament",
 ]
