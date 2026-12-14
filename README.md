@@ -2,9 +2,10 @@
 
 Hew is a statically typed language whose concurrency is built from actors:
 state is owned by an actor, and callers reach it through a `receive fn` call.
-This repository holds the official Hew packages — thin, typed wrappers over the
-databases, brokers, and services a service usually needs, each one small enough
-to read in a sitting.
+This repository holds the official Hew packages: thin, typed wrappers over the
+databases, brokers, and services a service usually needs, plus a few pure Hew
+libraries for checking and testing code. Each one is small enough to read in a
+sitting.
 
 ## Packages
 
@@ -17,6 +18,7 @@ Check a package's published versions with `hew info <PACKAGE>`.
 | Package | Directory | What it gives you |
 | --- | --- | --- |
 | `hew.auth.oauth` | `auth/oauth` | OAuth 2.0 client: PKCE authorization code, state validation, client credentials, refresh |
+| [`hew.contracts`](contracts/README.md) | `contracts` | `requires!`, `ensures!` and `invariant!` checks that report the failed condition |
 | `hew.dag` | `dag` | Runtime DAG parsing, validation, topological sort, and dependency-ordered routing |
 | `hew.db.mongodb` | `db/mongodb` | MongoDB client with typed errors and JSON document queries |
 | `hew.db.mysql` | `db/mysql` | MySQL client with typed errors and query snapshots |
@@ -32,6 +34,7 @@ Check a package's published versions with `hew info <PACKAGE>`.
 | `hew.queue.nats` | `queue/nats` | NATS pub/sub and request/reply client |
 | `hew.storage.s3` | `storage/s3` | S3-compatible object storage with byte-exact values and typed errors |
 | `hew.template` | `template` | Mustache-lite HTML templating with automatic escaping |
+| [`hew.tournament`](tournament/README.md) | `tournament` | Check candidate implementations against a reference and pick the fastest correct one |
 
 ## Two minutes of Hew
 

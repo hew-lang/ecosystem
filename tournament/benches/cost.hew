@@ -1,0 +1,20 @@
+import std.bench;
+import hew.tournament;
+
+fn double(n: i64) -> i64 {
+    n * 2
+}
+
+fn add(n: i64) -> i64 {
+    n + n
+}
+
+fn equal(a: i64, b: i64) -> bool {
+    a == b
+}
+
+#[bench]
+fn tournament_cost(b: bench.Bencher) {
+    let suite = tournament.reference([1, 2, 3, 4], double);
+    b.iter(|| tournament.evaluate("add", suite, add, equal));
+}

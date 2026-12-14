@@ -1,0 +1,13 @@
+import std.bench;
+import hew.contracts;
+import hew.contracts.{requires};
+
+fn guarded(n: i64) -> i64 fails contracts.Violation {
+    requires!(n > 0)?;
+    n * 2
+}
+
+#[bench]
+fn contracts_cost(b: bench.Bencher) {
+    b.iter(|| guarded(42));
+}

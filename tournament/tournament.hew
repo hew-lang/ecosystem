@@ -1,0 +1,94 @@
+//! Compare trusted synchronous implementations against precomputed examples.
+//! Timing includes equality checks. Use hew bench for calibrated measurements.
+
+pub type Case<A, B> {
+    input: A;
+    expected: B;
+}
+
+pub type Score {
+    name: string;
+    total: i64;
+    passed: i64;
+    first_failure: Option<i64>;
+    elapsed_ns: i64;
+}
+
+/// Compute reference answers once, outside the timed section.
+pub fn reference<A, B>(inputs: Vec<A>, oracle: fn(A) -> B) -> Vec<Case<A, B>> {
+    var cases: Vec<Case<A, B>> = [];
+    for input in inputs {
+        cases.push(Case { input: input, expected: oracle(input) });
+    }
+    cases
+}
+
+/// Evaluate one candidate on all cases, including after a mismatch. Correctness
+/// comes from the first round. `elapsed_ns` is the fastest of `rounds` passes over
+/// the suite, which damps scheduler and cache noise.
+pub fn evaluate<A, B>(name: string, cases: Vec<Case<A, B>>, candidate: fn(A) -> B, same: fn(B, B) -> bool, rounds: i64 = 1) -> Score {
+    var passed = 0;
+    var first: Option<i64> = .None;
+    var best = 0;
+    var round = 0;
+    while round < rounds || round == 0 {
+        let start = instant.now();
+        for i in 0..cases.len() {
+            let item = cases[i];
+            let ok = same(candidate(item.input), item.expected);
+            if round == 0 {
+                if ok {
+                    passed += 1;
+                } else if first.is_none() {
+                    first = .Some(i);
+                }
+            }
+        }
+        let elapsed = start.elapsed().nanos();
+        if round == 0 || elapsed < best {
+            best = elapsed;
+        }
+        round += 1;
+    }
+    Score { name: name, total: cases.len(), passed: passed, first_failure: first, elapsed_ns: best }
+}
+
+/// Stable insertion order for ties. Supply a strict preference.
+pub fn rank(var scores: Vec<Score>, better: fn(Score, Score) -> bool) -> Vec<Score> {
+    for i in 1..scores.len() {
+        let item = scores[i];
+        var j = i;
+        while j > 0 && better(item, scores[j - 1]) {
+            scores[j] = scores[j - 1];
+            j -= 1;
+        }
+        scores[j] = item;
+    }
+    scores
+}
+
+/// Choose the fastest qualifying candidate, breaking ties in input order.
+pub fn winner(scores: Vec<Score>, accept: fn(Score) -> bool) -> Option<Score> {
+    var best: Option<Score> = .None;
+    for score in scores {
+        if !accept(score) {
+            continue;
+        }
+        match best {
+            .None => {
+                best = .Some(score);
+            }
+            .Some(old) => {
+                if score.elapsed_ns < old.elapsed_ns {
+                    best = .Some(score);
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Only candidates passing a nonempty suite are eligible. Use the same suite for all.
+pub fn fastest(scores: Vec<Score>) -> Option<Score> {
+    winner(scores, |s: Score| s.total > 0 && s.passed == s.total)
+}
