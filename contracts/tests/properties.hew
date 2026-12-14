@@ -1,0 +1,61 @@
+import hew.contracts;
+import hew.contracts.{requires, ensures, invariant};
+
+fn positive(x: i64) -> bool {
+    x > 0
+}
+
+fn halve(n: i64) -> i64 fails contracts.Violation {
+    requires!(n % 2 == 0)?;
+    let half = n / 2;
+    ensures!(half * 2 == n)?;
+    half
+}
+
+#[test]
+fn conditions() {
+    let n = 3;
+    assert(requires!(n > 1).is_ok());
+    assert(ensures!(n == 3).is_ok());
+    match invariant!(n < 0) {
+        .Err(error) => {
+            assert(error.condition == "n < 0");
+            match error.kind {
+                .Invariant => {}
+                _ => panic("wrong category"),
+            }
+        }
+        _ => panic("missed violation"),
+    }
+}
+
+#[test]
+fn propagation() {
+    assert(halve(8) == .Ok(4));
+    match halve(7) {
+        .Err(error) => assert(f"{error}" == "precondition failed: n % 2 == 0"),
+        .Ok(_) => panic("accepted an odd number"),
+    }
+}
+
+#[test]
+fn evaluates_once() {
+    var calls = 0;
+    let result = requires!({
+        calls += 1;
+        calls > 5
+    });
+    assert(result.is_err());
+    assert(calls == 1);
+}
+
+#[test]
+fn checked_values() {
+    assert(contracts.check(4, "positive", positive) == .Ok(4));
+    match contracts.check(-1, "positive", positive) {
+        .Err(error) => assert(f"{error}" == "invariant failed: positive"),
+        .Ok(_) => panic("accepted a negative value"),
+    }
+    let custom = contracts.verify(false, .Postcondition, "sorted output");
+    assert(custom.is_err());
+}

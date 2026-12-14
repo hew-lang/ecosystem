@@ -1,0 +1,47 @@
+import hew.contracts;
+import hew.contracts.{requires, ensures};
+
+type Transfer {
+    from: string;
+    to: string;
+    cents: i64;
+}
+
+enum TransferError {
+    Invalid(string);
+}
+
+impl From<contracts.Violation> for TransferError {
+    fn from(value: contracts.Violation) -> TransferError {
+        TransferError.Invalid(f"{value}")
+    }
+}
+
+fn debit(balance: i64, transfer: Transfer) -> i64 fails TransferError {
+    requires!(transfer.cents > 0)?;
+    requires!(transfer.from != transfer.to)?;
+    requires!(balance >= transfer.cents)?;
+    let next = balance - transfer.cents;
+    ensures!(next < balance)?;
+    next
+}
+
+fn attempt(balance: i64, transfer: Transfer) -> string {
+    match debit(balance, transfer) {
+        .Ok(next) => f"balance {next}",
+        .Err(TransferError.Invalid(reason)) => reason,
+    }
+}
+
+fn main() {
+    println(attempt(500, Transfer { from: "ana", to: "ben", cents: 120 }));
+    println(attempt(500, Transfer { from: "ana", to: "ana", cents: 120 }));
+    println(attempt(50, Transfer { from: "ana", to: "ben", cents: 120 }));
+}
+
+#[test]
+fn example() {
+    assert(attempt(500, Transfer { from: "ana", to: "ben", cents: 120 }) == "balance 380");
+    assert(attempt(500, Transfer { from: "ana", to: "ana", cents: 120 }) == "precondition failed: transfer.from != transfer.to");
+    main();
+}

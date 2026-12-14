@@ -1,0 +1,55 @@
+import hew.tournament;
+
+// The reference: obviously correct, and slow.
+fn loop_sum(n: i64) -> i64 {
+    var total = 0;
+    for i in 0 .. n + 1 {
+        total += i;
+    }
+    total
+}
+
+fn closed_form(n: i64) -> i64 {
+    n * (n + 1) / 2
+}
+
+// A tempting shortcut that is wrong for odd n.
+fn shortcut(n: i64) -> i64 {
+    n / 2 * (n + 1)
+}
+
+fn equal(a: i64, b: i64) -> bool {
+    a == b
+}
+
+fn report(inputs: Vec<i64>, score: tournament.Score) -> string {
+    match score.first_failure {
+        .Some(i) => f"{score.name}: {score.passed}/{score.total}, first wrong at n = {inputs[i]}",
+        .None => f"{score.name}: {score.passed}/{score.total}",
+    }
+}
+
+fn main() {
+    let inputs = [0, 1, 2, 10, 999, 10000];
+    let suite = tournament.reference(inputs, loop_sum);
+    let scores = [
+        tournament.evaluate("loop", suite, loop_sum, equal, 5),
+        tournament.evaluate("shortcut", suite, shortcut, equal, 5),
+        tournament.evaluate("closed form", suite, closed_form, equal, 5),
+    ];
+    for score in scores {
+        println(report(inputs, score));
+    }
+    match tournament.fastest(scores) {
+        .Some(best) => println(f"fastest correct: {best.name}"),
+        .None => println("no candidate passed every case"),
+    }
+}
+
+#[test]
+fn example() {
+    let suite = tournament.reference([1, 4], loop_sum);
+    let wrong = tournament.evaluate("shortcut", suite, shortcut, equal);
+    assert(report([1, 4], wrong) == "shortcut: 1/2, first wrong at n = 1");
+    main();
+}
