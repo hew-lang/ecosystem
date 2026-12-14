@@ -66,7 +66,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          HEW_SOURCE=.tooling/hew make toolchain
+          HEW_SOURCE=.tooling/hew make toolchain CHECK_CANDIDATE=1
           find .tooling/target/release-lib -mindepth 1 -maxdepth 1 \
             ! -name hew ! -name libhew_native.a -exec rm -rf {} +
           echo "HEW=$GITHUB_WORKSPACE/.tooling/target/release-lib/hew" >> "$GITHUB_ENV"

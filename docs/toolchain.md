@@ -18,6 +18,12 @@ whatever the runner happened to have.
 3. Rebuild and re-check: `HEW_SOURCE=<hew checkout> make toolchain`, then the
    checks below.
 
+Before the release tag exists, validation runs `make toolchain CHECK_CANDIDATE=1`.
+The compiler must report the pinned base version and a clean development
+build whose Git suffix resolves to the exact source revision. The commit
+count can differ in a shallow checkout. Publication uses `make toolchain`
+with the exact version in the pin.
+
 ## The Rust dependency closure
 
 `Cargo.lock` is tracked. The compiler is pinned to one revision, so the native

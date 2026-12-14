@@ -99,13 +99,8 @@ toolchain:
 	test -s "$(TOOLCHAIN_TARGET)/release-lib/libhew_native.a"
 	rm -rf "$(TOOLCHAIN_TARGET)/std"
 	cp -a "$(HEW_SOURCE)/std" "$(TOOLCHAIN_TARGET)/std"
-	@actual_version="$$("$(HEW_BIN)" --version)"; \
-	expected_version="hew $(HEW_VERSION)"; \
-	if [ "$${actual_version%%+*}" != "$${expected_version%%+*}" ]; then \
-		printf 'toolchain version mismatch\nexpected: %s\nactual: %s\n' \
-			"$$expected_version" "$$actual_version" >&2; \
-		exit 1; \
-	fi
+	python3 scripts/check_toolchain.py "$(HEW_BIN)" "$(HEW_SOURCE)" \
+		"$(HEW_REVISION)" "$(HEW_VERSION)" $(if $(filter 1,$(CHECK_CANDIDATE)),--candidate)
 	@echo "pinned toolchain: $(HEW_BIN)"
 
 # Validation, checking, packing and the registry query happen offline or
@@ -152,7 +147,7 @@ test-native-release:
 # The packages' hew range, the pinned toolchain and the README must agree.
 check-compat:
 	python3 scripts/check-compat.py
-	python3 -m unittest discover -s scripts/tests -p 'test_check_compat.py'
+	python3 -m unittest discover -s scripts/tests -p 'test_check_*.py'
 
 # Focused checks for the native release adapter and its opt-in workflow.
 lint-native-release:
