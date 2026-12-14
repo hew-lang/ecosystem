@@ -30,10 +30,12 @@ running a test.
 
 ## Compatibility
 
-Each `hew.toml` declares the package's compiler range. All packages share
-one range, stated in the [README](../README.md#packages); `make check-compat`
-fails when a package, `toolchain.env` or the README disagrees. CI validates
-the pinned revision. Release qualification exercises the published SDKs.
+The `hew` field in each package's `hew.toml` declares the minimum compiler
+for its source. Update it when the source needs a newer language or standard
+library feature. A new compiler release alone leaves this minimum unchanged.
+`make check-compat` checks the manifests, the [README](../README.md#packages)
+and the toolchain pin. CI validates the pinned revision. Release qualification
+exercises the published SDKs.
 
 Native attachments are specific to their recorded compiler, runtime, target
 and source identities. A source package that supports more than one compiler

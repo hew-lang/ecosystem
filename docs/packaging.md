@@ -6,7 +6,7 @@ A package lives at the directory matching its dotted name: `hew.db.postgres`
 is `db/postgres`, `hew.metrics` is `metrics`. Each package directory holds
 
 ```
-hew.toml          package manifest (dotted name, version, compatibility range)
+hew.toml          package manifest (dotted name, version, minimum compiler)
 <segment>.hew     the module, named after the final path segment
 README.md         one runnable example and the public surface
 examples/         runnable programs, each with a #[test] that runs or checks it
@@ -35,11 +35,11 @@ reads both from Cargo. Every package spells `crate` as `"."`: one crate per
 package, in one place, never a second manifest for the same sources.
 
 The crate is a member of the workspace `Cargo.toml`, inherits its version from
-`[workspace.package]`, exposes a C ABI over `hew-cabi` pinned at the same
-revision as the compiler (see [`toolchain.md`](toolchain.md)), and owns its
-resources behind opaque integer handles rather than raw pointers. Closing a
-handle invalidates it: a later call against a closed handle returns a typed
-error, it does not use freed memory.
+`[workspace.package]` and exposes a C ABI over `hew-cabi`. The [toolchain
+guide](toolchain.md) explains how to pin a compatible `hew-cabi` revision
+independently of the compiler. The crate owns its resources behind opaque
+integer handles. Closing a handle invalidates it. A later call against
+that handle returns a typed error.
 
 ## Package workflow
 
@@ -59,7 +59,7 @@ tests.
 
 The root [`hew.toml`](../hew.toml) lists every package as a workspace member.
 Inside the workspace a member's requirement on another member, such as
-`"hew.db.sql" = "0.7.2"`, resolves to that member's directory, so packages
+`"hew.db.sql" = "0.7.3"`, resolves to that member's directory, so packages
 bumped together are checked together before anything is on the registry.
 
 `make publish-check` runs `hew publish --workspace --dry-run`: it validates
@@ -99,8 +99,8 @@ The application keeps ordinary version requirements:
 
 ```toml
 [dependencies]
-"hew.db.sql" = "0.7.2"
-"hew.db.sqlite" = "0.7.4"
+"hew.db.sql" = "0.7.3"
+"hew.db.sqlite" = "0.7.5"
 ```
 
 From `applications/`, run `hew install --offline`, then
