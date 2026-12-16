@@ -8,7 +8,7 @@ registry that could not answer. Registration replies the metric handle,
 `export` the text, and every mutation `()`. Stopping the actor releases its
 native registry.
 
-Each labeled metric retains at most 1024 distinct label-value tuples. Once the
+Each labelled metric retains at most 1024 distinct label-value tuples. Once the
 limit is reached, existing tuples remain mutable and operations with a new
 tuple return `MetricsError.SeriesLimit`.
 

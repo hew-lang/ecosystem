@@ -4,7 +4,7 @@
 //! Prometheus text format for scraping by a Prometheus server.
 //!
 //! Label names, label values, and custom histogram buckets are passed as
-//! comma/newline/whitespace-delimited strings at the Hew boundary. Labeled
+//! comma/newline/whitespace-delimited strings at the Hew boundary. Labelled
 //! metrics are metric-vector handles: register the label names once, then pass
 //! label values with each operation.
 //! Each vector retains at most 1024 distinct label-value tuples. After that
@@ -129,7 +129,7 @@ pub actor Registry {
         })?
     }
 
-    // Register a labeled counter vector. label_names is comma/newline/whitespace-delimited.
+    // Register a labelled counter vector. label_names is comma/newline/whitespace-delimited.
     receive fn counter_vec(name: string, help: string, label_names: string) -> i64 fails MetricsError {
         let registry = live_handle(handle)?;
         registered(unsafe {
@@ -145,7 +145,7 @@ pub actor Registry {
         })?
     }
 
-    // Register a labeled gauge vector. label_names is comma/newline/whitespace-delimited.
+    // Register a labelled gauge vector. label_names is comma/newline/whitespace-delimited.
     receive fn gauge_vec(name: string, help: string, label_names: string) -> i64 fails MetricsError {
         let registry = live_handle(handle)?;
         registered(unsafe {
@@ -169,7 +169,7 @@ pub actor Registry {
         })?
     }
 
-    // Register a labeled histogram vector with default buckets.
+    // Register a labelled histogram vector with default buckets.
     receive fn histogram_vec(name: string, help: string, label_names: string) -> i64 fails MetricsError {
         let registry = live_handle(handle)?;
         registered(unsafe {
@@ -177,7 +177,7 @@ pub actor Registry {
         })?
     }
 
-    // Register a labeled histogram vector with custom buckets.
+    // Register a labelled histogram vector with custom buckets.
     receive fn histogram_vec_with_buckets(name: string, help: string, label_names: string, buckets: string) -> i64 fails MetricsError {
         let registry = live_handle(handle)?;
         registered(unsafe {
@@ -204,7 +204,7 @@ pub actor Registry {
         })?
     }
 
-    // Increment a labeled counter by 1. label_values order must match registration label_names.
+    // Increment a labelled counter by 1. label_values order must match registration label_names.
     receive fn counter_vec_inc(metric: i64, label_values: string) fails MetricsError {
         let registry = live_handle(handle)?;
         changed(metric, unsafe {
@@ -212,7 +212,7 @@ pub actor Registry {
         })?
     }
 
-    // Add a non-negative finite value to a labeled counter.
+    // Add a non-negative finite value to a labelled counter.
     receive fn counter_vec_add(metric: i64, label_values: string, value: f64) fails MetricsError {
         let registry = live_handle(handle)?;
         if value < 0.0 {
@@ -247,7 +247,7 @@ pub actor Registry {
         })?
     }
 
-    // Set a labeled gauge to an absolute value.
+    // Set a labelled gauge to an absolute value.
     receive fn gauge_vec_set(metric: i64, label_values: string, value: f64) fails MetricsError {
         let registry = live_handle(handle)?;
         changed(metric, unsafe {
@@ -255,7 +255,7 @@ pub actor Registry {
         })?
     }
 
-    // Add a value to a labeled gauge.
+    // Add a value to a labelled gauge.
     receive fn gauge_vec_add(metric: i64, label_values: string, value: f64) fails MetricsError {
         let registry = live_handle(handle)?;
         changed(metric, unsafe {
@@ -263,7 +263,7 @@ pub actor Registry {
         })?
     }
 
-    // Decrement a labeled gauge by a value.
+    // Decrement a labelled gauge by a value.
     receive fn gauge_vec_dec(metric: i64, label_values: string, value: f64) fails MetricsError {
         let registry = live_handle(handle)?;
         changed(metric, unsafe {
@@ -279,7 +279,7 @@ pub actor Registry {
         })?
     }
 
-    // Record a labeled histogram observation.
+    // Record a labelled histogram observation.
     receive fn histogram_vec_observe(metric: i64, label_values: string, value: f64) fails MetricsError {
         let registry = live_handle(handle)?;
         changed(metric, unsafe {

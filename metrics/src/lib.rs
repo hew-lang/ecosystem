@@ -253,7 +253,7 @@ pub unsafe extern "C" fn hew_metrics_counter_new(
     push_handle(&mut reg.counters, counter, MetricKind::Counter)
 }
 
-/// Register a labeled counter vector.
+/// Register a labelled counter vector.
 ///
 /// `label_names` is a comma/newline/whitespace-delimited list of label names.
 ///
@@ -328,7 +328,7 @@ pub unsafe extern "C" fn hew_metrics_gauge_new(
     push_handle(&mut reg.gauges, gauge, MetricKind::Gauge)
 }
 
-/// Register a labeled gauge vector.
+/// Register a labelled gauge vector.
 ///
 /// `label_names` is a comma/newline/whitespace-delimited list of label names.
 ///
@@ -427,7 +427,7 @@ pub unsafe extern "C" fn hew_metrics_histogram_with_buckets(
     push_handle(&mut reg.histograms, histogram, MetricKind::Histogram)
 }
 
-/// Register a labeled histogram vector with default buckets.
+/// Register a labelled histogram vector with default buckets.
 ///
 /// # Safety
 ///
@@ -453,7 +453,7 @@ pub unsafe extern "C" fn hew_metrics_histogram_vec_new(
     }
 }
 
-/// Register a labeled histogram vector with custom buckets.
+/// Register a labelled histogram vector with custom buckets.
 ///
 /// # Safety
 ///
@@ -544,7 +544,7 @@ pub extern "C" fn hew_metrics_counter_add(reg_handle: i64, metric: i64, value: f
     0
 }
 
-/// Increment a labeled counter by 1. Returns 0 on success, -1 on invalid input.
+/// Increment a labelled counter by 1. Returns 0 on success, -1 on invalid input.
 ///
 /// # Safety
 ///
@@ -561,7 +561,7 @@ pub unsafe extern "C" fn hew_metrics_counter_vec_inc(
     unsafe { hew_metrics_counter_vec_add(reg_handle, metric, label_values, 1.0) }
 }
 
-/// Add a non-negative, finite value to a labeled counter.
+/// Add a non-negative, finite value to a labelled counter.
 ///
 /// # Safety
 ///
@@ -668,7 +668,7 @@ pub extern "C" fn hew_metrics_gauge_dec(reg_handle: i64, metric: i64, value: f64
     0
 }
 
-/// Set a labeled gauge to an absolute finite value.
+/// Set a labelled gauge to an absolute finite value.
 ///
 /// # Safety
 ///
@@ -708,7 +708,7 @@ pub unsafe extern "C" fn hew_metrics_gauge_vec_set(
     0
 }
 
-/// Add a finite value to a labeled gauge.
+/// Add a finite value to a labelled gauge.
 ///
 /// # Safety
 ///
@@ -748,7 +748,7 @@ pub unsafe extern "C" fn hew_metrics_gauge_vec_add(
     0
 }
 
-/// Decrement a labeled gauge by a finite value.
+/// Decrement a labelled gauge by a finite value.
 ///
 /// # Safety
 ///
@@ -813,7 +813,7 @@ pub extern "C" fn hew_metrics_histogram_observe(reg_handle: i64, metric: i64, va
     0
 }
 
-/// Record a finite labeled histogram observation.
+/// Record a finite labelled histogram observation.
 ///
 /// # Safety
 ///

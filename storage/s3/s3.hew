@@ -205,7 +205,7 @@ pub actor Bucket {
         }
     }
 
-    /// Delete an object. Deleting an absent key is successful S3 behavior.
+    /// Delete an object. Deleting an absent key is successful S3 behaviour.
     receive fn delete(key: string) fails S3Error {
         let handle = bucket_handle(native_handle, connect_error_kind, connect_error_status, connect_error_message)?;
         unit_result(unsafe {

@@ -38,7 +38,7 @@ put the failure in the type rather than in a comment. Own external resources in
 an actor so lifetime is explicit. Match variants in dotted form (`.Ok`, `.Err`).
 
 Each README opens with one runnable example, and `examples/` holds the same
-program as a file. An example has to print something a reader can recognise as
+program as a file. An example has to print something a reader can recognize as
 the thing working, and it carries a `#[test]` so `make test` runs it: one that
 calls `main()` when the example asserts its own result, or one that checks the
 printed value when the output is the point. Tests in `tests/` are `#[test]`
