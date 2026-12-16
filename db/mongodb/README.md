@@ -68,7 +68,7 @@ cargo test -p hew-ecosystem-db-mongodb
 ```
 
 The public Hew test deliberately uses an unreachable bounded-time URI to cover
-connection failure and post-close behaviour without external services:
+connection failure and post-close behavior without external services:
 
 ```sh
 hew run --pkg-path . db/mongodb/tests/public_api.hew
@@ -76,7 +76,7 @@ hew run --pkg-path . db/mongodb/tests/public_api.hew
 
 With MongoDB listening on `127.0.0.1:27017`, the service-backed suite covers
 successful CRUD, missing documents, invalid JSON for every operation, exact
-counts, query contents, and repeated cursor lifecycle behaviour:
+counts, query contents, and repeated cursor lifecycle behavior:
 
 ```sh
 hew run --pkg-path . db/mongodb/tests/integration.hew
