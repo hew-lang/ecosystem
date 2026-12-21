@@ -9,28 +9,32 @@ even with a single worker.
 ## Example
 
 Run Redis locally on its default port, then save this as `main.hew` in a
-project that depends on `hew.db.redis = "0.7.5"`:
+project that depends on `hew.db.redis = "0.15.0"`:
 
 ```hew
 import hew.db.redis;
+
 import std.encoding.utf8;
 
 fn main() {
     let client = spawn redis.Conn { options: redis.Options { url: "redis://127.0.0.1/" } };
-
     match client.set("greeting", "hello".to_bytes()) {
         .Ok(_) => {}
         .Err(.Failed(error)) => println(redis.error_message(error)),
         .Err(_) => println("Redis actor did not reply"),
     }
-
     match client.get("greeting") {
         .Ok(.Value(value)) => println(utf8.decode_lossy(value)),
         .Ok(.Missing) => println("greeting is missing"),
         .Err(.Failed(error)) => println(redis.error_message(error)),
         .Err(_) => println("Redis actor did not reply"),
     }
-
+    match client.subscribe_once_with_timeout("greetings", 100, 50ms) {
+        .Ok(message) => println(utf8.decode_lossy(message)),
+        .Err(.Failed(.Timeout(_))) => println("no greeting before the deadline"),
+        .Err(.Failed(error)) => println(redis.error_message(error)),
+        .Err(_) => println("Redis actor did not reply"),
+    }
     stop(client);
     stopped(client);
 }
@@ -46,7 +50,7 @@ docker compose up -d redis
 hew run --pkg-path . db/redis/examples/basic.hew
 ```
 
-It prints `hello`.
+It prints `hello` and waits for a message on `greetings`.
 
 Every command declares `fails RedisError`, so a call replies with
 `Result<T, ActorError<RedisError, Req>>`: `.Ok(value)` on success,
@@ -107,15 +111,28 @@ where `T` is the return listed:
 | `sismember(key, member: bytes)` | `bool` |
 | `publish(channel, message: bytes)` | subscriber count |
 | `subscribe_once(channel, timeout_ms)` | `bytes` — one message, or `RedisError.Timeout` |
-| `pipeline_exec(commands: Vec<PipelineCommand>)` | pipeline result count |
+| `subscribe_once_with_timeout(channel, timeout_ms, budget)` | `bytes` — one message with a separate Hew deadline |
+| `pipeline_exec(commands: Vec<PipelineCommand>)` | `0` on success |
 | `stop(client); stopped(client);` | Gracefully stop the actor and wait for native connection cleanup. |
-
-A subscription inherits the caller's deadline. If that deadline expires
-before the Redis socket timeout, the handler reports `RedisError.Timeout`.
-The blocking call can finish later on its own connection.
 
 Types: `RedisError` (`Connection`, `InvalidInput`, `Command`, `Timeout`,
 `Closed`, `Internal` — use `error_message(error)` for the diagnostic string),
 `Lookup` (`Missing` / `Value(bytes)`), `KeyTtl` (`Missing` / `Persistent` /
 `Seconds(i64)`), `HashEntry { field, value }`, `SetMember { value }`,
 `Options { url }`, and `PipelineCommand` (`Ping`, `Del`, `Set`, `Hset`).
+
+## Deadlines and cancellation
+
+The actor owns one `RedisConnection` resource. Opening the session, running
+commands and disconnecting on stop use `#[blocking_on]`, so other actors can
+run even with one worker.
+
+Use `subscribe_once_with_timeout(channel, timeout_ms, budget)` with a
+`duration` such as `2s` to limit the native operation. An expired budget
+returns `.Err(.Failed(.Timeout(message)))`. If the blocking pool cannot run
+the call, the handler returns `RedisError.Internal`. A shorter deadline on the
+actor call itself can end the caller’s wait before the handler replies.
+
+The synchronous Redis client has no thread-safe per-command interrupt. The
+call finishes before the handler reports the timeout. Keep the socket timeout
+(`timeout_ms`) finite even with a shorter Hew budget.

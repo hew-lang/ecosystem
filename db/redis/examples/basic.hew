@@ -15,6 +15,12 @@ fn main() {
         .Err(.Failed(error)) => println(redis.error_message(error)),
         .Err(_) => println("Redis actor did not reply"),
     }
+    match client.subscribe_once_with_timeout("greetings", 100, 50ms) {
+        .Ok(message) => println(utf8.decode_lossy(message)),
+        .Err(.Failed(.Timeout(_))) => println("no greeting before the deadline"),
+        .Err(.Failed(error)) => println(redis.error_message(error)),
+        .Err(_) => println("Redis actor did not reply"),
+    }
     stop(client);
     stopped(client);
 }

@@ -328,3 +328,23 @@ fn abandoned_actor_releases_connection_on_stop() {
         hew_redis_connection_count()
     } == previous_count);
 }
+
+#[test]
+#[real_time]
+fn deadline_waits_for_subscription_and_allows_reuse() {
+    let client = client_actor();
+    let channel = "hew:redis:deadline";
+    assert_i64(client.publish(channel, binary("warm")), 0);
+    let start = instant.now();
+    match client.subscribe_once_with_timeout(channel, 600, 150ms) {
+        .Err(.Failed(.Timeout(message))) => assert(message == "Redis deadline expired"),
+        .Err(.Failed(error)) => panic(redis.error_message(error)),
+        _ => panic("expected the driver timeout"),
+    }
+    let elapsed = instant.now().duration_since(start);
+    println(f"redis deadline {elapsed.nanos()} ns");
+    assert(elapsed >= 550ms);
+    assert_i64(client.publish(channel, binary("after")), 0);
+    stop(client);
+    stopped(client);
+}

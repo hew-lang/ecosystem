@@ -7,9 +7,9 @@ fn main() {
         .Err(.Failed(error)) => println(mongodb.error_message(error)),
         .Err(_) => println("MongoDB actor did not reply"),
     }
-    match db.find_one("users", "{\"name\":\"Alice\"}") {
-        .Ok(.Found(document)) => println(document),
-        .Ok(.Missing) => println("user not found"),
+    match db.find_with_timeout("users", "{\"name\":\"Alice\"}", 2s) {
+        .Ok(result) => println(f"found {result.documents.len()} users"),
+        .Err(.Failed(.Timeout(message))) => println(message),
         .Err(.Failed(error)) => println(mongodb.error_message(error)),
         .Err(_) => println("MongoDB actor did not reply"),
     }

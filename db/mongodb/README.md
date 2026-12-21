@@ -10,24 +10,18 @@ connection and query failures.
 import hew.db.mongodb;
 
 fn main() {
-    let db = spawn mongodb.Conn {
-        uri: "mongodb://127.0.0.1:27017",
-        database: "example",
-    };
-
+    let db = spawn mongodb.Conn { uri: "mongodb://127.0.0.1:27017", database: "example" };
     match db.insert_one("users", "{\"name\":\"Alice\",\"age\":30}") {
         .Ok(id) => println(f"inserted {id}"),
         .Err(.Failed(error)) => println(mongodb.error_message(error)),
         .Err(_) => println("MongoDB actor did not reply"),
     }
-
-    match db.find_one("users", "{\"name\":\"Alice\"}") {
-        .Ok(.Found(document)) => println(document),
-        .Ok(.Missing) => println("user not found"),
+    match db.find_with_timeout("users", "{\"name\":\"Alice\"}", 2s) {
+        .Ok(result) => println(f"found {result.documents.len()} users"),
+        .Err(.Failed(.Timeout(message))) => println(message),
         .Err(.Failed(error)) => println(mongodb.error_message(error)),
         .Err(_) => println("MongoDB actor did not reply"),
     }
-
     stop(db);
     stopped(db);
 }
@@ -64,20 +58,35 @@ are preserved, while invalid raw NUL in JSON is reported as
 Native unit tests run without a server:
 
 ```sh
-cargo test -p hew-ecosystem-db-mongodb
+cargo test --locked -p hew-ecosystem-db-mongodb
 ```
 
 The public Hew test deliberately uses an unreachable bounded-time URI to cover
-connection failure and post-close behavior without external services:
+connection failure and post-close behaviour without external services:
 
 ```sh
-hew run --pkg-path . db/mongodb/tests/public_api.hew
+hew test db/mongodb/tests/public_api.hew
 ```
 
 With MongoDB listening on `127.0.0.1:27017`, the service-backed suite covers
 successful CRUD, missing documents, invalid JSON for every operation, exact
-counts, query contents, and repeated cursor lifecycle behavior:
+counts, query contents, and repeated cursor lifecycle behaviour:
 
 ```sh
-hew run --pkg-path . db/mongodb/tests/integration.hew
+hew test db/mongodb/tests/integration.hew
 ```
+
+## Deadlines and cancellation
+
+The actor owns one `MongoConnection` resource. Opening the session, running
+commands and disconnecting on stop use `#[blocking_on]`, so other actors can
+run even with one worker.
+
+Use `find_with_timeout(collection, filter, budget)` with a `duration` such as
+`2s` to limit the native operation. An expired budget returns
+`.Err(.Failed(.Timeout(message)))`. If the blocking pool cannot run the call,
+the handler returns `MongoError.Internal`. A shorter deadline on the actor
+call itself can end the caller’s wait before the handler replies.
+
+The synchronous MongoDB client has no thread-safe interrupt for a running find
+or cursor read. The call finishes before the handler reports the timeout.
