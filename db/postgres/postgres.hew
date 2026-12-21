@@ -13,6 +13,7 @@ pub enum PostgresError {
     Query(string) @2;
     Closed(string) @3;
     Internal(string) @4;
+    Timeout(string) @5;
 }
 
 pub fn error_message(error: PostgresError) -> string {
@@ -22,16 +23,12 @@ pub fn error_message(error: PostgresError) -> string {
         .Query(message) => message,
         .Closed(message) => message,
         .Internal(message) => message,
+        .Timeout(message) => message,
     }
 }
 
-fn native_error() -> PostgresError {
-    let message = unsafe {
-        hew_pg_last_error()
-    };
-    match unsafe {
-        hew_pg_last_error_kind()
-    } {
+fn native_error_from(kind: i32, message: string) -> PostgresError {
+    match kind {
         1 => .Connect(message),
         2 => .InvalidInput(message),
         3 => .Query(message),
@@ -40,17 +37,42 @@ fn native_error() -> PostgresError {
     }
 }
 
-fn connection_handle(handle: i64, error_kind: i32, error_message: string) -> Result<i64, PostgresError> {
-    if handle == 0 {
-        match error_kind {
-            1 => .Err(.Connect(error_message)),
-            2 => .Err(.InvalidInput(error_message)),
-            3 => .Err(.Query(error_message)),
-            4 => .Err(.Closed(error_message)),
-            _ => .Err(.Internal(error_message)),
+fn native_error() -> PostgresError {
+    unsafe {
+        native_error_from(hew_pg_last_error_kind(), hew_pg_last_error())
+    }
+}
+
+#[opaque]
+#[resource]
+type PostgresConnection {
+}
+
+impl PostgresConnection {
+    fn close(consume self) {
+        unsafe {
+            hew_pg_close(self);
         }
-    } else {
-        .Ok(handle)
+    }
+}
+
+// The native call and the resumed actor may run on different threads.
+type NativeReply {
+    kind: i32;
+    message: string;
+    value: i64;
+}
+
+fn checked(reply: Result<NativeReply, OffloadError>) -> i64 fails PostgresError {
+    match reply {
+        .Ok(result) => {
+            if result.kind != 0 {
+                return error native_error_from(result.kind, result.message);
+            }
+            result.value
+        }
+        .Err(.TimedOut) => return error .Timeout("PostgreSQL deadline expired"),
+        .Err(.Failed) => return error .Internal("PostgreSQL call could not run on the blocking pool"),
     }
 }
 
@@ -135,96 +157,87 @@ fn collect_result(consume result: NativeResult) -> Result<QueryResult, PostgresE
 
 /// An actor that owns and serializes one PostgreSQL connection.
 pub actor Conn {
-    var handle: i64 = 0;
-    var connect_error_kind: i32 = 0;
-    var connect_error_message: string = "";
+    let conn: PostgresConnection;
+    let ready: Result<i64, PostgresError>;
 
     init(connstr: string) {
-        handle = unsafe {
-            hew_pg_connect(connstr)
+        conn = unsafe {
+            hew_pg_connect()
         };
-        if handle == 0 {
-            connect_error_kind = unsafe {
-                hew_pg_last_error_kind()
-            };
-            connect_error_message = unsafe {
-                hew_pg_last_error()
-            };
-        }
+        ready = checked(unsafe {
+            hew_pg_open(conn, connstr)
+        });
     }
 
     receive fn execute(sql: string) -> i64 fails PostgresError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let affected = unsafe {
-            hew_pg_execute(connection, sql)
-        };
-        if unsafe {
-            hew_pg_last_error_kind()
-        } != 0 {
-            return error native_error();
-        }
-        affected
+        let _ = ready?;
+        checked(unsafe {
+            hew_pg_execute(conn, sql)
+        })?
     }
 
     receive fn execute_params(sql: string, params: Vec<Param>) -> i64 fails PostgresError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let affected = unsafe {
-            hew_pg_execute_params(connection, sql, cbor.encode(params))
-        };
-        if unsafe {
-            hew_pg_last_error_kind()
-        } != 0 {
-            return error native_error();
-        }
-        affected
+        let _ = ready?;
+        checked(unsafe {
+            hew_pg_execute_params(conn, sql, cbor.encode(params))
+        })?
     }
 
     receive fn query(sql: string) -> QueryResult fails PostgresError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let result = NativeResult { handle: unsafe {
-            hew_pg_query(connection, sql)
-        } };
-        if result.handle == 0 {
-            return error native_error();
-        }
-        collect_result(result)?
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_pg_query(conn, sql)
+        })?;
+        collect_result(NativeResult { handle: result })?
     }
 
     receive fn query_params(sql: string, params: Vec<Param>) -> QueryResult fails PostgresError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let result = NativeResult { handle: unsafe {
-            hew_pg_query_params(connection, sql, cbor.encode(params))
-        } };
-        if result.handle == 0 {
-            return error native_error();
-        }
-        collect_result(result)?
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_pg_query_params(conn, sql, cbor.encode(params))
+        })?;
+        collect_result(NativeResult { handle: result })?
+    }
+
+    /// Apply a deadline to the database call and report expiry as a driver error.
+    receive fn query_with_timeout(sql: string, budget: duration) -> QueryResult fails PostgresError {
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_pg_query(conn, sql, timeout: budget)
+        })?;
+        collect_result(NativeResult { handle: result })?
     }
 
     #[on(stop)]
-    fn release_native_handle() {
-        if handle != 0 {
-            unsafe {
-                hew_pg_close(handle)
-            };
-            handle = 0;
-        }
+    fn disconnect() {
+        let _ = unsafe {
+            hew_pg_disconnect(conn)
+        };
     }
 }
 
 extern "C" {
-    fn hew_pg_connect(connstr: string) -> i64;
-    fn hew_pg_execute(connection: i64, sql: string) -> i64;
-    fn hew_pg_execute_params(connection: i64, sql: string, params: bytes) -> i64;
-    fn hew_pg_query(connection: i64, sql: string) -> i64;
-    fn hew_pg_query_params(connection: i64, sql: string, params: bytes) -> i64;
+    fn hew_pg_connect() -> PostgresConnection;
+    fn hew_pg_close(consume conn: PostgresConnection);
+    #[blocking_on(conn)]
+    fn hew_pg_disconnect(conn: PostgresConnection) -> i32;
+    #[blocking_on(conn)]
+    fn hew_pg_open(conn: PostgresConnection, connstr: string) -> NativeReply;
+    fn db_pg_interrupt(conn: PostgresConnection);
+    #[blocking_on(conn, interrupt: db_pg_interrupt)]
+    fn hew_pg_execute(conn: PostgresConnection, sql: string) -> NativeReply;
+    #[blocking_on(conn, interrupt: db_pg_interrupt)]
+    fn hew_pg_execute_params(conn: PostgresConnection, sql: string, params: bytes) -> NativeReply;
+    #[blocking_on(conn, interrupt: db_pg_interrupt)]
+    fn hew_pg_query(conn: PostgresConnection, sql: string) -> NativeReply;
+    #[blocking_on(conn, interrupt: db_pg_interrupt)]
+    fn hew_pg_query_params(conn: PostgresConnection, sql: string, params: bytes) -> NativeReply;
     fn hew_pg_result_rows(result: i64) -> i64;
     fn hew_pg_result_cols(result: i64) -> i64;
     fn hew_pg_result_column(result: i64, index: i64) -> bytes;
     fn hew_pg_result_cell_kind(result: i64, row: i64, column: i64) -> i32;
     fn hew_pg_result_cell(result: i64, row: i64, column: i64) -> bytes;
     fn hew_pg_result_free(result: i64);
-    fn hew_pg_close(connection: i64);
     fn hew_pg_last_error_kind() -> i32;
     fn hew_pg_last_error() -> string;
 }

@@ -226,3 +226,25 @@ fn typed_parameters_preserve_values() {
     stop(db);
     stopped(db);
 }
+
+#[test]
+#[real_time]
+fn deadline_interrupts_query_and_allows_reuse() {
+    let db = connection();
+    assert(db.query("SELECT 1").is_ok());
+    let start = instant.now();
+    match db.query_with_timeout("SELECT SLEEP(2)", 150ms) {
+        .Err(.Failed(.Timeout(message))) => assert(!message.is_empty()),
+        .Err(.Failed(error)) => panic(mysql.error_message(error)),
+        _ => panic("expected the driver timeout"),
+    }
+    let elapsed = instant.now().duration_since(start);
+    println(f"mysql deadline {elapsed.nanos()} ns");
+    assert(elapsed >= 100ms && elapsed < 1s);
+    match db.query("SELECT 1") {
+        .Ok(query) => assert(query.rows.len() == 1),
+        _ => panic("reuse after timeout failed"),
+    }
+    stop(db);
+    stopped(db);
+}

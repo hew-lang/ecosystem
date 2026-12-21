@@ -6,11 +6,12 @@ fn main() {
     let db = spawn sqlite.Db { path: ":memory:" };
     let _ = db.execute("CREATE TABLE values_table (value TEXT)");
     let _ = db.execute("INSERT INTO values_table VALUES ('hello')");
-    match db.query("SELECT value FROM values_table") {
+    match db.query_with_timeout("SELECT value FROM values_table", 2s) {
         .Ok(query) => match query.rows[0].values[0] {
             .Text(value) => println(utf8.decode_lossy(value)),
             .Null => println("value is NULL"),
         }
+        .Err(.Failed(.Timeout(message))) => println(message),
         .Err(.Failed(error)) => println(sqlite.error_message(error)),
         .Err(_) => println("SQLite actor did not reply"),
     }

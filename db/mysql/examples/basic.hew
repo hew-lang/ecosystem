@@ -4,11 +4,12 @@ import std.encoding.utf8;
 
 fn main() {
     let db = spawn mysql.Conn { url: "mysql://hew:hew@127.0.0.1:3306/hew_test" };
-    match db.query("SELECT 41 AS value") {
+    match db.query_with_timeout("SELECT 41 AS value", 2s) {
         .Ok(query) => match query.rows[0].values[0] {
             .Text(value) => println(utf8.decode_lossy(value)),
             .Null => println("value is NULL"),
         }
+        .Err(.Failed(.Timeout(message))) => println(message),
         .Err(.Failed(error)) => println(mysql.error_message(error)),
         .Err(_) => println("MySQL actor did not reply"),
     }

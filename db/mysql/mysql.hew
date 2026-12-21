@@ -16,6 +16,7 @@ pub enum MysqlError {
     Query(string) @2;
     Closed(string) @3;
     Internal(string) @4;
+    Timeout(string) @5;
 }
 
 /// Return the diagnostic carried by a `MysqlError`.
@@ -26,32 +27,57 @@ pub fn error_message(error: MysqlError) -> string {
         .Query(message) => message,
         .Closed(message) => message,
         .Internal(message) => message,
+        .Timeout(message) => message,
     }
 }
 
-/// Map a native `hew_mysql_last_error_kind()` code to a typed `MysqlError`.
-fn error_from_kind(kind: i32, message: string) -> MysqlError {
+fn native_error_from(kind: i32, message: string) -> MysqlError {
     match kind {
-        1 => MysqlError.Connect(message),
-        2 => MysqlError.InvalidInput(message),
-        3 => MysqlError.Query(message),
-        4 => MysqlError.Closed(message),
-        _ => MysqlError.Internal(message),
+        1 => .Connect(message),
+        2 => .InvalidInput(message),
+        3 => .Query(message),
+        4 => .Closed(message),
+        _ => .Internal(message),
     }
 }
 
 fn native_error() -> MysqlError {
-    let message = unsafe {
-        hew_mysql_last_error()
-    };
-    let kind = unsafe {
-        hew_mysql_last_error_kind()
-    };
-    error_from_kind(kind, message)
+    unsafe {
+        native_error_from(hew_mysql_last_error_kind(), hew_mysql_last_error())
+    }
 }
 
-fn connection_handle(handle: i64, error_kind: i32, error_message: string) -> Result<i64, MysqlError> {
-    if handle == 0 { .Err(error_from_kind(error_kind, error_message)) } else { .Ok(handle) }
+#[opaque]
+#[resource]
+type MysqlConnection {
+}
+
+impl MysqlConnection {
+    fn close(consume self) {
+        unsafe {
+            hew_mysql_close(self);
+        }
+    }
+}
+
+// The native call and the resumed actor may run on different threads.
+type NativeReply {
+    kind: i32;
+    message: string;
+    value: i64;
+}
+
+fn checked(reply: Result<NativeReply, OffloadError>) -> i64 fails MysqlError {
+    match reply {
+        .Ok(result) => {
+            if result.kind != 0 {
+                return error native_error_from(result.kind, result.message);
+            }
+            result.value
+        }
+        .Err(.TimedOut) => return error .Timeout("MySQL deadline expired"),
+        .Err(.Failed) => return error .Internal("MySQL call could not run on the blocking pool"),
+    }
 }
 
 #[resource]
@@ -135,101 +161,87 @@ fn collect_result(consume result: NativeResult) -> Result<QueryResult, MysqlErro
 
 /// An actor that owns and serializes one MySQL connection.
 pub actor Conn {
-    var handle: i64 = 0;
-    var connect_error_kind: i32 = 0;
-    var connect_error_message: string = "";
+    let conn: MysqlConnection;
+    let ready: Result<i64, MysqlError>;
 
     init(url: string) {
-        handle = unsafe {
-            hew_mysql_connect(url)
+        conn = unsafe {
+            hew_mysql_connect()
         };
-        if handle == 0 {
-            connect_error_kind = unsafe {
-                hew_mysql_last_error_kind()
-            };
-            connect_error_message = unsafe {
-                hew_mysql_last_error()
-            };
-        }
+        ready = checked(unsafe {
+            hew_mysql_open(conn, url)
+        });
     }
 
-    /// Execute SQL and return the exact affected-row count.
     receive fn execute(sql: string) -> i64 fails MysqlError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let affected = unsafe {
-            hew_mysql_execute(connection, sql)
-        };
-        if unsafe {
-            hew_mysql_last_error_kind()
-        } != 0 {
-            return error native_error();
-        }
-        affected
+        let _ = ready?;
+        checked(unsafe {
+            hew_mysql_execute(conn, sql)
+        })?
     }
 
-    /// Execute SQL with newline-delimited text parameters.
     receive fn execute_params(sql: string, params: Vec<Param>) -> i64 fails MysqlError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let affected = unsafe {
-            hew_mysql_execute_params(connection, sql, cbor.encode(params))
-        };
-        if unsafe {
-            hew_mysql_last_error_kind()
-        } != 0 {
-            return error native_error();
-        }
-        affected
+        let _ = ready?;
+        checked(unsafe {
+            hew_mysql_execute_params(conn, sql, cbor.encode(params))
+        })?
     }
 
-    /// Query SQL and return a wire-safe snapshot.
     receive fn query(sql: string) -> QueryResult fails MysqlError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let result = NativeResult { handle: unsafe {
-            hew_mysql_query(connection, sql)
-        } };
-        if result.handle == 0 {
-            return error native_error();
-        }
-        collect_result(result)?
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_mysql_query(conn, sql)
+        })?;
+        collect_result(NativeResult { handle: result })?
     }
 
-    /// Query SQL with newline-delimited text parameters.
     receive fn query_params(sql: string, params: Vec<Param>) -> QueryResult fails MysqlError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let result = NativeResult { handle: unsafe {
-            hew_mysql_query_params(connection, sql, cbor.encode(params))
-        } };
-        if result.handle == 0 {
-            return error native_error();
-        }
-        collect_result(result)?
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_mysql_query_params(conn, sql, cbor.encode(params))
+        })?;
+        collect_result(NativeResult { handle: result })?
     }
 
-    /// Release the native connection when the actor stops.
+    /// Apply a deadline to the database call and report expiry as a driver error.
+    receive fn query_with_timeout(sql: string, budget: duration) -> QueryResult fails MysqlError {
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_mysql_query(conn, sql, timeout: budget)
+        })?;
+        collect_result(NativeResult { handle: result })?
+    }
+
     #[on(stop)]
-    fn release_native_handle() {
-        if handle != 0 {
-            unsafe {
-                hew_mysql_close(handle)
-            };
-            handle = 0;
-        }
+    fn disconnect() {
+        let _ = unsafe {
+            hew_mysql_disconnect(conn)
+        };
     }
 }
 
 extern "C" {
-    fn hew_mysql_connect(url: string) -> i64;
-    fn hew_mysql_execute(connection: i64, sql: string) -> i64;
-    fn hew_mysql_execute_params(connection: i64, sql: string, params: bytes) -> i64;
-    fn hew_mysql_query(connection: i64, sql: string) -> i64;
-    fn hew_mysql_query_params(connection: i64, sql: string, params: bytes) -> i64;
+    fn hew_mysql_connect() -> MysqlConnection;
+    fn hew_mysql_close(consume conn: MysqlConnection);
+    #[blocking_on(conn)]
+    fn hew_mysql_disconnect(conn: MysqlConnection) -> i32;
+    #[blocking_on(conn)]
+    fn hew_mysql_open(conn: MysqlConnection, url: string) -> NativeReply;
+    fn db_mysql_interrupt(conn: MysqlConnection);
+    #[blocking_on(conn, interrupt: db_mysql_interrupt)]
+    fn hew_mysql_execute(conn: MysqlConnection, sql: string) -> NativeReply;
+    #[blocking_on(conn, interrupt: db_mysql_interrupt)]
+    fn hew_mysql_execute_params(conn: MysqlConnection, sql: string, params: bytes) -> NativeReply;
+    #[blocking_on(conn, interrupt: db_mysql_interrupt)]
+    fn hew_mysql_query(conn: MysqlConnection, sql: string) -> NativeReply;
+    #[blocking_on(conn, interrupt: db_mysql_interrupt)]
+    fn hew_mysql_query_params(conn: MysqlConnection, sql: string, params: bytes) -> NativeReply;
     fn hew_mysql_result_rows(result: i64) -> i64;
     fn hew_mysql_result_cols(result: i64) -> i64;
     fn hew_mysql_result_column(result: i64, index: i64) -> bytes;
     fn hew_mysql_result_cell_kind(result: i64, row: i64, column: i64) -> i32;
     fn hew_mysql_result_cell(result: i64, row: i64, column: i64) -> bytes;
     fn hew_mysql_result_free(result: i64);
-    fn hew_mysql_close(connection: i64);
     fn hew_mysql_last_error_kind() -> i32;
     fn hew_mysql_last_error() -> string;
 }
