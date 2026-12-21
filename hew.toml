@@ -1,4 +1,4 @@
-# Every package in this repository. `hew publish --workspace` validates, checks
+# Every package in this repository. `hew pkg publish --workspace` validates, checks
 # and publishes these in dependency order, and a member's requirement on
 # another member resolves to that member's directory.
 [workspace]

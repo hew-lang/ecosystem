@@ -20,11 +20,11 @@
 //!             match server.respond_text(200, "Hello from Hew!") {
 //!                 .Ok(_) => {}
 //!                 .Err(.Failed(error)) => println(http.error_message(error)),
-//!                 .Err(_) => println("HTTP server actor stopped before replying"),
+//!                 .Err(_) => println("HTTP server actor did not reply"),
 //!             }
 //!         }
 //!         .Err(.Failed(error)) => println(http.error_message(error)),
-//!         .Err(_) => println("HTTP server actor stopped before replying"),
+//!         .Err(_) => println("HTTP server actor did not reply"),
 //!     }
 //!     stop(server);
 //!     stopped(server);

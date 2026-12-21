@@ -1,7 +1,7 @@
 //! A typed, actor-owned Redis client.
 //!
 //! The actor serializes access to its connection. Every command declares
-//! `fails RedisError`, so a reply is `Result<T, ActorError<RedisError>>` and a
+//! `fails RedisError`, so a reply is `Result<T, ActorError<RedisError, Req>>` and a
 //! command failure arrives as `.Err(.Failed(error))`. A missing key, field, or
 //! list element is represented by `Lookup.Missing`, never an empty-string
 //! sentinel. Native resources are owned `#[resource]` values and close
@@ -18,13 +18,13 @@
 //!     match client.set("greeting", "hello".to_bytes()) {
 //!         .Ok(_) => {}
 //!         .Err(.Failed(error)) => println(redis.error_message(error)),
-//!         .Err(_) => println("Redis actor stopped before replying"),
+//!         .Err(_) => println("Redis actor did not reply"),
 //!     }
 //!     match client.get("greeting") {
 //!         .Ok(.Value(value)) => println(utf8.decode_lossy(value)),
 //!         .Ok(.Missing) => println("key is missing"),
 //!         .Err(.Failed(error)) => println(redis.error_message(error)),
-//!         .Err(_) => println("Redis actor stopped before replying"),
+//!         .Err(_) => println("Redis actor did not reply"),
 //!     }
 //!     stop(client);
 //!     stopped(client);
@@ -468,8 +468,12 @@ pub actor Conn {
     /// Wait up to a positive timeout for one subscription message.
     receive fn subscribe_once(channel: string, timeout_ms: i64) -> bytes fails RedisError {
         let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
-        let reply = unsafe {
+        let reply = match unsafe {
             hew_redis_subscription_reply(handle, channel, timeout_ms)
+        } {
+            .Ok(reply) => reply,
+            .Err(.TimedOut) => return error .Timeout("Redis subscription deadline expired"),
+            .Err(.Failed) => return error .Internal("Redis subscription could not run on the blocking pool"),
         };
         if reply.kind != 0 {
             return error native_error_from(reply.kind, reply.message);

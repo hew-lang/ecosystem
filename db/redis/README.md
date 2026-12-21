@@ -21,14 +21,14 @@ fn main() {
     match client.set("greeting", "hello".to_bytes()) {
         .Ok(_) => {}
         .Err(.Failed(error)) => println(redis.error_message(error)),
-        .Err(_) => println("Redis actor stopped before replying"),
+        .Err(_) => println("Redis actor did not reply"),
     }
 
     match client.get("greeting") {
         .Ok(.Value(value)) => println(utf8.decode_lossy(value)),
         .Ok(.Missing) => println("greeting is missing"),
         .Err(.Failed(error)) => println(redis.error_message(error)),
-        .Err(_) => println("Redis actor stopped before replying"),
+        .Err(_) => println("Redis actor did not reply"),
     }
 
     stop(client);
@@ -49,7 +49,7 @@ hew run --pkg-path . db/redis/examples/basic.hew
 It prints `hello`.
 
 Every command declares `fails RedisError`, so a call replies with
-`Result<T, ActorError<RedisError>>`: `.Ok(value)` on success,
+`Result<T, ActorError<RedisError, Req>>`: `.Ok(value)` on success,
 `.Err(.Failed(error))` when Redis reports a failure, and another `ActorError`
 variant, such as `.Dead`, when the actor could not answer. Redis payloads use
 Hew's `bytes` ABI end to end, so embedded NUL and non-text bytes round-trip
@@ -109,6 +109,10 @@ where `T` is the return listed:
 | `subscribe_once(channel, timeout_ms)` | `bytes` — one message, or `RedisError.Timeout` |
 | `pipeline_exec(commands: Vec<PipelineCommand>)` | pipeline result count |
 | `stop(client); stopped(client);` | Gracefully stop the actor and wait for native connection cleanup. |
+
+A subscription inherits the caller's deadline. If that deadline expires
+before the Redis socket timeout, the handler reports `RedisError.Timeout`.
+The blocking call can finish later on its own connection.
 
 Types: `RedisError` (`Connection`, `InvalidInput`, `Command`, `Timeout`,
 `Closed`, `Internal` — use `error_message(error)` for the diagnostic string),

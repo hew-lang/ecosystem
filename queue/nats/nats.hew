@@ -18,12 +18,12 @@
 //!                 .Ok(.Message(message)) => println(message.data),
 //!                 .Ok(.Missing) => println("no message arrived"),
 //!                 .Err(.Failed(error)) => println(nats.error_message(error)),
-//!                 .Err(_) => println("NATS actor stopped before replying"),
+//!                 .Err(_) => println("NATS actor did not reply"),
 //!             }
 //!             let _ = client.unsubscribe(subscription);
 //!         }
 //!         .Err(.Failed(error)) => println(nats.error_message(error)),
-//!         .Err(_) => println("NATS actor stopped before replying"),
+//!         .Err(_) => println("NATS actor did not reply"),
 //!     }
 //!     stop(client);
 //!     stopped(client);

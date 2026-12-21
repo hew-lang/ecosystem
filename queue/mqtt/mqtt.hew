@@ -20,7 +20,7 @@
 //!         .Ok(.Message(message)) => println(message.payload),
 //!         .Ok(.Missing) => println("no message arrived"),
 //!         .Err(.Failed(error)) => println(mqtt.error_message(error)),
-//!         .Err(_) => println("MQTT actor stopped before replying"),
+//!         .Err(_) => println("MQTT actor did not reply"),
 //!     }
 //!     stop(client);
 //!     stopped(client);

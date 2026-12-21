@@ -7,13 +7,13 @@ fn main() {
     match client.set("greeting", "hello".to_bytes()) {
         .Ok(_) => {}
         .Err(.Failed(error)) => println(redis.error_message(error)),
-        .Err(_) => println("Redis actor stopped before replying"),
+        .Err(_) => println("Redis actor did not reply"),
     }
     match client.get("greeting") {
         .Ok(.Value(value)) => println(utf8.decode_lossy(value)),
         .Ok(.Missing) => println("greeting is missing"),
         .Err(.Failed(error)) => println(redis.error_message(error)),
-        .Err(_) => println("Redis actor stopped before replying"),
+        .Err(_) => println("Redis actor did not reply"),
     }
     stop(client);
     stopped(client);

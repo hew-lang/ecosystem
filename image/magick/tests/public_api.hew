@@ -14,7 +14,7 @@ fn scratch_path(name: string) -> string {
     os.temp_dir() + "/" + name
 }
 
-fn assert_ok(result: Result<(), ActorError<magick.MagickError>>) {
+fn assert_ok<Req>(result: Result<(), ActorError<magick.MagickError, Req>>) {
     match result {
         .Ok(_) => {}
         .Err(_) => assert(false),

@@ -29,7 +29,7 @@ fn assert_bytes(actual: bytes, expected: bytes) {
     }
 }
 
-fn expect_count(result: Result<i64, ActorError<PostgresError>>, expected: i64) {
+fn expect_count<Req>(result: Result<i64, ActorError<PostgresError, Req>>, expected: i64) {
     match result {
         .Ok(value) => assert(value == expected),
         .Err(.Failed(error)) => panic(postgres.error_message(error)),
@@ -37,14 +37,14 @@ fn expect_count(result: Result<i64, ActorError<PostgresError>>, expected: i64) {
     }
 }
 
-fn expect_query_error<T>(result: Result<T, ActorError<PostgresError>>) {
+fn expect_query_error<T, Req>(result: Result<T, ActorError<PostgresError, Req>>) {
     match result {
         .Err(.Failed(.Query(message))) => assert(!message.is_empty()),
         _ => assert(false),
     }
 }
 
-fn expect_query_error_reporting<T>(result: Result<T, ActorError<PostgresError>>, expected: string) {
+fn expect_query_error_reporting<T, Req>(result: Result<T, ActorError<PostgresError, Req>>, expected: string) {
     match result {
         .Err(.Failed(.Query(message))) => assert(message.contains(expected)),
         _ => assert(false),

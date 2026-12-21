@@ -37,7 +37,7 @@ fn assert_bytes(actual: bytes, expected: bytes) {
     }
 }
 
-fn expect_count(result: Result<i64, ActorError<SqliteError>>, expected: i64) {
+fn expect_count<Req>(result: Result<i64, ActorError<SqliteError, Req>>, expected: i64) {
     match result {
         .Ok(value) => assert(value == expected),
         .Err(.Failed(error)) => panic(sqlite.error_message(error)),
@@ -45,7 +45,7 @@ fn expect_count(result: Result<i64, ActorError<SqliteError>>, expected: i64) {
     }
 }
 
-fn expect_query_error<T>(result: Result<T, ActorError<SqliteError>>) {
+fn expect_query_error<T, Req>(result: Result<T, ActorError<SqliteError, Req>>) {
     match result {
         .Err(.Failed(.Query(message))) => assert(!message.is_empty()),
         _ => assert(false),

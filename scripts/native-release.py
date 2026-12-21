@@ -80,7 +80,7 @@ def batch(args):
     # The publisher owns source identity; install owns signature, descriptor and
     # native-cache verification. The adapter consumes their checked lock facts.
     for path in cohort:
-        run([hew, "publish", "--dry-run"], cwd=ROOT / path)
+        run([hew, "pkg", "publish", "--dry-run"], cwd=ROOT / path)
     results = []
 
     def record(result):
@@ -111,7 +111,7 @@ def batch(args):
         )
         (project / "hew.toml").write_text(manifest)
         run(
-            [hew, "install"],
+            [hew, "pkg", "install"],
             cwd=project,
             env=os.environ | {"HEW_HOME": str(project / "profile")},
         )
@@ -149,6 +149,7 @@ def batch(args):
             run(
                 [
                     hew,
+                    "pkg",
                     "native",
                     "build",
                     "--target",
@@ -166,6 +167,7 @@ def batch(args):
                 run(
                     [
                         hew,
+                        "pkg",
                         "publish",
                         "--auth",
                         "github-actions",
@@ -226,7 +228,7 @@ def qualify(args):
                 result["phase"] = "install"
                 with (output / "install.log").open("w") as log:
                     run(
-                        [hew, "install"],
+                        [hew, "pkg", "install"],
                         cwd=project,
                         env=environment,
                         stdout=log,

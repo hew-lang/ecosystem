@@ -2,7 +2,7 @@
 name = "hew.tournament"
 version = "0.1.1"
 edition = "2026"
-hew = ">=0.10.0"
+hew = ">=0.15.0"
 description = "Check implementations against a reference and pick the fastest correct one"
 authors = ["Hew Contributors"]
 license = "MIT OR Apache-2.0"

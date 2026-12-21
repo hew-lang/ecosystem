@@ -16,7 +16,7 @@
 //!     let token = match client.client_credentials("https://auth.example.com/token", "read write") {
 //!         .Ok(value) => value,
 //!         .Err(.Failed(error)) => panic(oauth.error_message(error)),
-//!         .Err(_) => panic("OAuth actor stopped"),
+//!         .Err(_) => panic("OAuth actor did not reply"),
 //!     };
 //!     println(token.access_token());
 //!
@@ -25,7 +25,7 @@
 //!     let url = match client.auth_url("https://auth.example.com/authorize", "https://myapp.com/callback", "openid profile", "") {
 //!         .Ok(value) => value,
 //!         .Err(.Failed(error)) => panic(oauth.error_message(error)),
-//!         .Err(_) => panic("OAuth actor stopped"),
+//!         .Err(_) => panic("OAuth actor did not reply"),
 //!     };
 //!     println(url);
 //!
@@ -34,7 +34,7 @@
 //!     let token2 = match client.exchange_code("https://auth.example.com/token", "auth-code-from-redirect", "https://myapp.com/callback") {
 //!         .Ok(value) => value,
 //!         .Err(.Failed(error)) => panic(oauth.error_message(error)),
-//!         .Err(_) => panic("OAuth actor stopped"),
+//!         .Err(_) => panic("OAuth actor did not reply"),
 //!     };
 //!     println(token2.token_type());
 //!     stop(client);

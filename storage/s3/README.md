@@ -25,14 +25,14 @@ fn main() {
     match store.put("hello.txt", "hello".to_bytes(), "text/plain") {
         .Ok(_) => println("uploaded"),
         .Err(.Failed(error)) => println(s3.error_message(error)),
-        .Err(_) => println("S3 actor stopped before replying"),
+        .Err(_) => println("S3 actor did not reply"),
     }
 
     match store.get("hello.txt") {
         .Ok(.Found(body)) => println(utf8.decode_lossy(body)),
         .Ok(.Missing) => println("object is missing"),
         .Err(.Failed(error)) => println(s3.error_message(error)),
-        .Err(_) => println("S3 actor stopped before replying"),
+        .Err(_) => println("S3 actor did not reply"),
     }
 
     stop(store);
@@ -40,7 +40,7 @@ fn main() {
 }
 ```
 
-Each call replies `Result<T, ActorError<S3Error>>`: `.Ok(value)` on success,
+Each call replies `Result<T, ActorError<S3Error, Req>>`: `.Ok(value)` on success,
 `.Err(.Failed(error))` for an S3 failure, and another `.Err` variant when the
 actor could not answer (for example `.Dead` after it stopped).
 

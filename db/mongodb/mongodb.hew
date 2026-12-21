@@ -16,7 +16,7 @@
 //!     match db.insert_one("users", "{\"name\":\"Alice\"}") {
 //!         .Ok(id) => println(f"inserted {id}"),
 //!         .Err(.Failed(error)) => println(mongodb.error_message(error)),
-//!         .Err(_) => println("MongoDB actor stopped before replying"),
+//!         .Err(_) => println("MongoDB actor did not reply"),
 //!     }
 //!     stop(db);
 //!     stopped(db);

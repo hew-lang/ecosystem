@@ -15,7 +15,7 @@ fn main() {
     match client.auth_url("https://authorization.example/authorize", "https://app.example/callback", "profile", "") {
         .Ok(url) => println(f"send the user to {url}"),
         .Err(.Failed(error)) => println(oauth.error_message(error)),
-        .Err(_) => println("OAuth actor stopped before replying"),
+        .Err(_) => println("OAuth actor did not reply"),
     }
     // auth_url kept the state it generated, so the callback can be checked
     // against it without storing anything yourself.
@@ -23,21 +23,21 @@ fn main() {
         .Ok(.Some(value)) => value,
         .Ok(.None) => "",
         .Err(_) => {
-            println("OAuth actor stopped before replying");
+            println("OAuth actor did not reply");
             ""
         }
     };
     match client.validate_state(state) {
         .Ok(matched) => println(f"callback state accepted: {matched}"),
         .Err(.Failed(error)) => println(oauth.error_message(error)),
-        .Err(_) => println("OAuth actor stopped before replying"),
+        .Err(_) => println("OAuth actor did not reply"),
     }
     // A callback that carries no state is rejected as typed input error, not
     // as a silent mismatch.
     match client.validate_state("") {
         .Ok(matched) => println(f"callback state accepted: {matched}"),
         .Err(.Failed(error)) => println(oauth.error_message(error)),
-        .Err(_) => println("OAuth actor stopped before replying"),
+        .Err(_) => println("OAuth actor did not reply"),
     }
     stop(client);
     stopped(client);

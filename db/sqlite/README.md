@@ -6,7 +6,7 @@ typed `SqliteError`, query replies are immutable wire-safe snapshots, and SQL
 [`hew.db.sql`](../sql/README.md), shared with MySQL and PostgreSQL.
 
 Every method is a `receive fn ... -> T fails SqliteError`, so a call replies
-with `Result<T, ActorError<SqliteError>>`: `.Ok(value)` on success,
+with `Result<T, ActorError<SqliteError, Req>>`: `.Ok(value)` on success,
 `.Err(.Failed(error))` for a SQL failure, and another `.Err` when the actor
 could not answer (for example, `.Dead` after it stopped).
 
@@ -24,7 +24,7 @@ fn main() {
             .Null => println("value is NULL"),
         }
         .Err(.Failed(error)) => println(sqlite.error_message(error)),
-        .Err(_) => println("SQLite actor stopped before replying"),
+        .Err(_) => println("SQLite actor did not reply"),
     }
     stop(db);
     stopped(db);

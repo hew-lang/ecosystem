@@ -18,7 +18,7 @@ fn main() {
             .Null => println("value is NULL"),
         }
         .Err(.Failed(error)) => println(mysql.error_message(error)),
-        .Err(_) => println("MySQL actor stopped before replying"),
+        .Err(_) => println("MySQL actor did not reply"),
     }
     stop(db);
     stopped(db);

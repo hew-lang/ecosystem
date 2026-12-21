@@ -22,7 +22,7 @@ fn main() {
             .Null => println("value is NULL"),
         }
         .Err(.Failed(error)) => println(postgres.error_message(error)),
-        .Err(_) => println("PostgreSQL actor stopped before replying"),
+        .Err(_) => println("PostgreSQL actor did not reply"),
     }
     stop(db);
     stopped(db);

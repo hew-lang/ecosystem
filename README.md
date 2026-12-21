@@ -10,10 +10,10 @@ sitting.
 ## Packages
 
 Every package uses a dotted name (`hew.math.stats`) and lives in the directory
-that matches it. Each package's source requires Hew 0.10.0 or later.
+that matches it. Each package's source requires Hew 0.15.0 or later.
 Prebuilt native libraries must match the compiler, runtime, target and
 package source. See the [toolchain guide](docs/toolchain.md#compatibility).
-Check a package's published versions with `hew info <PACKAGE>`.
+Check a package's published versions with `hew pkg info <PACKAGE>`.
 
 | Package | Directory | What it gives you |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ registry-backed project, add the published package:
 hew init hello-registry
 cd hello-registry
 hew add hew.math.stats
-hew install
+hew pkg install
 ```
 
 Save the program as `main.hew`, then run `hew run main.hew` without `--pkg-path`.
@@ -93,15 +93,18 @@ to reach inside the variant to report a failure.
 
 The service-backed packages own their connection in an actor, so a call is
 `conn.query(sql)`. Each operation declares `-> T fails E`, and its answer is
-one `Result<T, ActorError<E>>`: `.Ok` carries the value, `.Err(.Failed(error))`
-the operation's own error, and any other `.Err` means the actor did not answer.
+`Result<T, ActorError<E, Req>>`. The compiler infers the request type `Req`.
+`.Ok` carries the value and `.Err(.Failed(error))` carries the operation's
+own error. A full waiter list can reject a call before the handler runs.
+In that case `.Err(.Rejected(failure))` gives you the reason in
+`failure.reason` and the original request in `failure.message`.
 
 ```hew
 let conn = spawn postgres.Conn { connstr: "host=127.0.0.1 user=hew password=hew dbname=hew_test" };
 match conn.query("select 1") {
     .Ok(query) => println(f"{query.rows.len()} rows"),
     .Err(.Failed(error)) => println(postgres.error_message(error)),
-    .Err(_) => println("connection actor stopped"),
+    .Err(_) => println("connection actor did not reply"),
 }
 stop(conn);
 stopped(conn);
