@@ -37,9 +37,12 @@ package, in one place, never a second manifest for the same sources.
 The crate is a member of the workspace `Cargo.toml`, inherits its version from
 `[workspace.package]` and exposes a C ABI over `hew-cabi`. The [toolchain
 guide](toolchain.md) explains how to pin a compatible `hew-cabi` revision
-independently of the compiler. The crate owns its resources behind opaque
-integer handles. Closing a handle invalidates it. A later call against
-that handle returns a typed error.
+independently of the compiler. Database actors own a typed
+`#[opaque] #[resource]` connection. Allocate it before opening the session
+so even the initial connection can run through `#[blocking_on(conn)]`.
+Return diagnostics in the reply because the actor may resume on another
+thread. Keep result snapshots independent of the borrowed connection and
+reclaim them even when a deadline discards the reply.
 
 ## Package workflow
 
@@ -59,7 +62,7 @@ tests.
 
 The root [`hew.toml`](../hew.toml) lists every package as a workspace member.
 Inside the workspace a member's requirement on another member, such as
-`"hew.db.sql" = "0.7.3"`, resolves to that member's directory, so packages
+`"hew.db.sql" = "0.15.0"`, resolves to that member's directory, so packages
 bumped together are checked together before anything is on the registry.
 
 `make publish-check` runs `hew pkg publish --workspace --dry-run`: it validates
@@ -99,8 +102,8 @@ The application keeps ordinary version requirements:
 
 ```toml
 [dependencies]
-"hew.db.sql" = "0.7.3"
-"hew.db.sqlite" = "0.7.5"
+"hew.db.sql" = "0.15.0"
+"hew.db.sqlite" = "0.15.0"
 ```
 
 From `applications/`, run `hew pkg install --offline`, then

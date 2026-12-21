@@ -97,3 +97,23 @@ archive, and runs `make lint`. Those steps live in
 
 `make toolchain` builds the pinned binary into `.tooling/` and refuses to build
 if the checkout named by `HEW_SOURCE` is not at `HEW_REVISION` or is dirty.
+
+## Database driver tests
+
+Start the four servers from the repository root and use the same compiler
+for the driver tests and their controls. Set `HEW` to an absolute path when
+overriding the default compiler. The control script uses `TMPDIR` for its
+temporary source copy.
+
+```sh
+docker compose up --detach --wait mongo mysql postgres redis
+HEW_WORKERS=1 make test PACKAGES="db/mongodb db/mysql db/postgres db/redis db/sql db/sqlite"
+make test-crates CRATES="hew-ecosystem-db-mongodb hew-ecosystem-db-mysql hew-ecosystem-db-postgres hew-ecosystem-db-redis hew-ecosystem-db-sql hew-ecosystem-db-sqlite"
+make test-driver-controls
+docker compose stop mongo mysql postgres redis
+```
+
+The SQL tests expect an interrupted query to return in under a second.
+The controls remove the interrupt hooks and run the same deadline and
+reuse checks, expecting the queries to take at least a second. Redis and
+MongoDB exercise the wait for completion directly in their normal suites.

@@ -36,6 +36,15 @@ Check a package's published versions with `hew pkg info <PACKAGE>`.
 | `hew.template` | `template` | Mustache-lite HTML templating with automatic escaping |
 | [`hew.tournament`](tournament/README.md) | `tournament` | Check candidate implementations against a reference and pick the fastest correct one |
 
+## Database deadlines
+
+Each database actor owns one typed connection. A slow command leaves the
+Hew worker free to run other actors. [SQLite](db/sqlite/README.md),
+[MySQL](db/mysql/README.md) and [PostgreSQL](db/postgres/README.md)
+request interruption when a query expires. [Redis](db/redis/README.md)
+and [MongoDB](db/mongodb/README.md) wait for the native call to finish.
+A timeout does not guarantee that a write was rolled back.
+
 ## Two minutes of Hew
 
 Use the compiler pinned in the [toolchain guide](docs/toolchain.md).

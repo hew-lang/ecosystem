@@ -78,8 +78,13 @@ test: deps
 test-native: deps
 	"$(HEW)" test $(NATIVE_PACKAGES)
 
+# Select individual native crates for a service-specific run. CI runs all.
 test-crates:
-	cargo test --locked --workspace --all-features
+	cargo test --locked $(if $(CRATES),$(addprefix -p ,$(CRATES)),--workspace) --all-features
+
+.PHONY: test-driver-controls
+test-driver-controls:
+	HEW="$(HEW)" HEW_WORKERS=1 python3 scripts/test-driver-controls.py
 
 # Builds hew at the pinned revision from the checkout named by HEW_SOURCE.
 # HEW_SOURCE must already be at HEW_REVISION: this target never moves someone
