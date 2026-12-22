@@ -28,6 +28,10 @@ HEW ?= $(HEW_BIN)
 # HEW_MQTT_PORT for both `docker compose up` and make to use another port.
 HEW_MQTT_PORT ?= $(shell sed -n 's/.*HEW_MQTT_PORT:-\([0-9]*\)}.*/\1/p' docker-compose.yml)
 export HEW_MQTT_PORT
+
+# The S3 test endpoint's host port, read from docker-compose.yml the same way.
+HEW_S3_PORT ?= $(shell sed -n 's/.*HEW_S3_PORT:-\([0-9]*\)}.*/\1/p' docker-compose.yml)
+export HEW_S3_PORT
 # Where publish credentials come from: `credentials` (hew pkg login and hew pkg key
 # generate) or `github-actions` (trusted publishing from publish.yml).
 PUBLISH_AUTH ?= credentials
