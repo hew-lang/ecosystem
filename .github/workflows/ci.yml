@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Check native release selection and CLI boundaries
         run: make test-native-release
@@ -26,14 +26,14 @@ jobs:
         run: grep '^[A-Z_]*=' toolchain.env >> "$GITHUB_ENV"
 
       - name: Check out pinned Hew source
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: hew-lang/hew
           ref: ${{ env.HEW_REVISION }}
           path: .tooling/hew
           fetch-depth: 0
 
-      - uses: hew-lang/hew/.github/actions/setup-llvm@3b00a5b8d8c3c3e8b0efe21b660181996bcb2077
+      - uses: hew-lang/hew/.github/actions/setup-llvm@ddc6b51c6e06f846d419aee0bd24e736092072c2
         with:
           version: ${{ env.LLVM_VERSION }}
 
