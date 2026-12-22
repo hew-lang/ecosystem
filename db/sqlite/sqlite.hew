@@ -73,6 +73,7 @@ fn checked(reply: Result<NativeReply, OffloadError>) -> i64 fails SqliteError {
         }
         .Err(.TimedOut) => return error .Timeout("SQLite deadline expired"),
         .Err(.Failed) => return error .Internal("SQLite call could not run on the blocking pool"),
+        .Err(_) => return error .Internal("SQLite call ended with an unrecognized offload error"),
     }
 }
 

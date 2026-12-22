@@ -77,6 +77,7 @@ fn checked(reply: Result<NativeReply, OffloadError>) -> i64 fails MysqlError {
         }
         .Err(.TimedOut) => return error .Timeout("MySQL deadline expired"),
         .Err(.Failed) => return error .Internal("MySQL call could not run on the blocking pool"),
+        .Err(_) => return error .Internal("MySQL call ended with an unrecognized offload error"),
     }
 }
 
