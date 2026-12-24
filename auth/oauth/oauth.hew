@@ -93,7 +93,7 @@ impl From<client.HttpError> for OAuthError {
 }
 
 // ── Token methods ─────────────────────────────────────────────────────
-trait TokenMethods {
+pub trait TokenMethods {
     /// The access token string.
     fn access_token(self) -> string;
 

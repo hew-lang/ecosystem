@@ -401,7 +401,7 @@ pub fn running_new() -> Running {
     Running { n: 0, mean_val: 0.0, m2: 0.0, min_val: 0.0, max_val: 0.0 }
 }
 
-trait RunningMethods {
+pub trait RunningMethods {
     /// Add a data point using Welford's online algorithm.
     /// Returns the updated accumulator (structs are value types).
     fn push(self, x: f64) -> Running;
