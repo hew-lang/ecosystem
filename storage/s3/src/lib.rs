@@ -729,7 +729,7 @@ mod tests {
         }
     }
 
-    /// The MinIO service in docker-compose.yml, on the host port `make`
+    /// The `MinIO` service in docker-compose.yml, on the host port `make`
     /// exports as `HEW_S3_PORT`.
     fn minio_endpoint() -> String {
         let port = std::env::var("HEW_S3_PORT").expect(
