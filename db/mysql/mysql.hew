@@ -19,6 +19,14 @@ pub enum MysqlError {
     Timeout(string) @5;
 }
 
+impl Display for MysqlError {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for MysqlError {}
+
 /// Return the diagnostic carried by a `MysqlError`.
 pub fn error_message(error: MysqlError) -> string {
     match error {

@@ -13,6 +13,14 @@ pub enum MagickError {
     Internal(string) @5;
 }
 
+impl Display for MagickError {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for MagickError {}
+
 /// Return the diagnostic carried by an image error.
 pub fn error_message(error: MagickError) -> string {
     match error {

@@ -41,6 +41,14 @@ pub enum MqttError {
     Internal(string) @5;
 }
 
+impl Display for MqttError {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for MqttError {}
+
 /// Return the diagnostic carried by an MQTT error.
 pub fn error_message(error: MqttError) -> string {
     match error {

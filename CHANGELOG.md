@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Errors
+
+- Every package's error type implements `Display` and `Error`, so a failed call propagates with `?` out of a function that `fails dyn Error`, and an error prints with `f"{error}"`.
+
 ### Database drivers
 
 - MongoDB, MySQL, PostgreSQL, Redis and SQLite now open and use typed,

@@ -76,6 +76,14 @@ pub enum OAuthError {
     Internal(string) @3;
 }
 
+impl Display for OAuthError {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for OAuthError {}
+
 /// Return the diagnostic carried by an `OAuthError`.
 pub fn error_message(error: OAuthError) -> string {
     match error {

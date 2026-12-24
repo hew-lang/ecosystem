@@ -40,6 +40,14 @@ pub enum MongoError {
     Timeout(string) @6;
 }
 
+impl Display for MongoError {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for MongoError {}
+
 /// Return the diagnostic carried by a `MongoError`.
 pub fn error_message(error: MongoError) -> string {
     match error {
