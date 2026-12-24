@@ -13,7 +13,16 @@ pub enum SqliteError {
     Query(string) @2;
     Closed(string) @3;
     Internal(string) @4;
+    Timeout(string) @5;
 }
+
+impl Display for SqliteError {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for SqliteError {}
 
 pub fn error_message(error: SqliteError) -> string {
     match error {
@@ -22,35 +31,57 @@ pub fn error_message(error: SqliteError) -> string {
         .Query(message) => message,
         .Closed(message) => message,
         .Internal(message) => message,
+        .Timeout(message) => message,
+    }
+}
+
+fn native_error_from(kind: i32, message: string) -> SqliteError {
+    match kind {
+        1 => .Open(message),
+        2 => .InvalidInput(message),
+        3 => .Query(message),
+        4 => .Closed(message),
+        _ => .Internal(message),
     }
 }
 
 fn native_error() -> SqliteError {
-    let message = unsafe {
-        hew_sqlite_last_error()
-    };
-    match unsafe {
-        hew_sqlite_last_error_kind()
-    } {
-        1 => SqliteError.Open(message),
-        2 => SqliteError.InvalidInput(message),
-        3 => SqliteError.Query(message),
-        4 => SqliteError.Closed(message),
-        _ => SqliteError.Internal(message),
+    unsafe {
+        native_error_from(hew_sqlite_last_error_kind(), hew_sqlite_last_error())
     }
 }
 
-fn connection_handle(handle: i64, error_kind: i32, error_message: string) -> Result<i64, SqliteError> {
-    if handle == 0 {
-        match error_kind {
-            1 => .Err(SqliteError.Open(error_message)),
-            2 => .Err(SqliteError.InvalidInput(error_message)),
-            3 => .Err(SqliteError.Query(error_message)),
-            4 => .Err(SqliteError.Closed(error_message)),
-            _ => .Err(SqliteError.Internal(error_message)),
+#[opaque]
+#[resource]
+type SqliteConnection {
+}
+
+impl SqliteConnection {
+    fn close(consume self) {
+        unsafe {
+            hew_sqlite_close(self);
         }
-    } else {
-        .Ok(handle)
+    }
+}
+
+// The native call and the resumed actor may run on different threads.
+type NativeReply {
+    kind: i32;
+    message: string;
+    value: i64;
+}
+
+fn checked(reply: Result<NativeReply, OffloadError>) -> i64 fails SqliteError {
+    match reply {
+        .Ok(result) => {
+            if result.kind != 0 {
+                return error native_error_from(result.kind, result.message);
+            }
+            result.value
+        }
+        .Err(.TimedOut) => return error .Timeout("SQLite deadline expired"),
+        .Err(.Failed) => return error .Internal("SQLite call could not run on the blocking pool"),
+        .Err(_) => return error .Internal("SQLite call ended with an unrecognized offload error"),
     }
 }
 
@@ -135,96 +166,87 @@ fn collect_result(consume result: NativeResult) -> Result<QueryResult, SqliteErr
 
 /// An actor that owns and serializes one SQLite connection.
 pub actor Db {
-    var handle: i64 = 0;
-    var open_error_kind: i32 = 0;
-    var open_error_message: string = "";
+    let conn: SqliteConnection;
+    let ready: Result<i64, SqliteError>;
 
     init(path: string) {
-        handle = unsafe {
-            hew_sqlite_open(path)
+        conn = unsafe {
+            hew_sqlite_connect()
         };
-        if handle == 0 {
-            open_error_kind = unsafe {
-                hew_sqlite_last_error_kind()
-            };
-            open_error_message = unsafe {
-                hew_sqlite_last_error()
-            };
-        }
+        ready = checked(unsafe {
+            hew_sqlite_open(conn, path)
+        });
     }
 
     receive fn execute(sql: string) -> i64 fails SqliteError {
-        let connection = connection_handle(handle, open_error_kind, open_error_message.clone())?;
-        let affected = unsafe {
-            hew_sqlite_execute(connection, sql)
-        };
-        if unsafe {
-            hew_sqlite_last_error_kind()
-        } != 0 {
-            return error native_error();
-        }
-        affected
+        let _ = ready?;
+        checked(unsafe {
+            hew_sqlite_execute(conn, sql)
+        })?
     }
 
     receive fn execute_params(sql: string, params: Vec<Param>) -> i64 fails SqliteError {
-        let connection = connection_handle(handle, open_error_kind, open_error_message.clone())?;
-        let affected = unsafe {
-            hew_sqlite_execute_params(connection, sql, cbor.encode(params))
-        };
-        if unsafe {
-            hew_sqlite_last_error_kind()
-        } != 0 {
-            return error native_error();
-        }
-        affected
+        let _ = ready?;
+        checked(unsafe {
+            hew_sqlite_execute_params(conn, sql, cbor.encode(params))
+        })?
     }
 
     receive fn query(sql: string) -> QueryResult fails SqliteError {
-        let connection = connection_handle(handle, open_error_kind, open_error_message.clone())?;
-        let result = NativeResult { handle: unsafe {
-            hew_sqlite_query(connection, sql)
-        } };
-        if result.handle == 0 {
-            return error native_error();
-        }
-        collect_result(result)?
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_sqlite_query(conn, sql)
+        })?;
+        collect_result(NativeResult { handle: result })?
     }
 
     receive fn query_params(sql: string, params: Vec<Param>) -> QueryResult fails SqliteError {
-        let connection = connection_handle(handle, open_error_kind, open_error_message.clone())?;
-        let result = NativeResult { handle: unsafe {
-            hew_sqlite_query_params(connection, sql, cbor.encode(params))
-        } };
-        if result.handle == 0 {
-            return error native_error();
-        }
-        collect_result(result)?
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_sqlite_query_params(conn, sql, cbor.encode(params))
+        })?;
+        collect_result(NativeResult { handle: result })?
+    }
+
+    /// Apply a deadline to the database call and report expiry as a driver error.
+    receive fn query_with_timeout(sql: string, budget: duration) -> QueryResult fails SqliteError {
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_sqlite_query(conn, sql, timeout: budget)
+        })?;
+        collect_result(NativeResult { handle: result })?
     }
 
     #[on(stop)]
-    fn release_native_handle() {
-        if handle != 0 {
-            unsafe {
-                hew_sqlite_close(handle)
-            };
-            handle = 0;
-        }
+    fn disconnect() {
+        let _ = unsafe {
+            hew_sqlite_disconnect(conn)
+        };
     }
 }
 
 extern "C" {
-    fn hew_sqlite_open(path: string) -> i64;
-    fn hew_sqlite_execute(connection: i64, sql: string) -> i64;
-    fn hew_sqlite_execute_params(connection: i64, sql: string, params: bytes) -> i64;
-    fn hew_sqlite_query(connection: i64, sql: string) -> i64;
-    fn hew_sqlite_query_params(connection: i64, sql: string, params: bytes) -> i64;
+    fn hew_sqlite_connect() -> SqliteConnection;
+    fn hew_sqlite_close(consume conn: SqliteConnection);
+    #[blocking_on(conn)]
+    fn hew_sqlite_disconnect(conn: SqliteConnection) -> i32;
+    #[blocking_on(conn)]
+    fn hew_sqlite_open(conn: SqliteConnection, path: string) -> NativeReply;
+    fn db_sqlite_interrupt(conn: SqliteConnection);
+    #[blocking_on(conn, interrupt: db_sqlite_interrupt)]
+    fn hew_sqlite_execute(conn: SqliteConnection, sql: string) -> NativeReply;
+    #[blocking_on(conn, interrupt: db_sqlite_interrupt)]
+    fn hew_sqlite_execute_params(conn: SqliteConnection, sql: string, params: bytes) -> NativeReply;
+    #[blocking_on(conn, interrupt: db_sqlite_interrupt)]
+    fn hew_sqlite_query(conn: SqliteConnection, sql: string) -> NativeReply;
+    #[blocking_on(conn, interrupt: db_sqlite_interrupt)]
+    fn hew_sqlite_query_params(conn: SqliteConnection, sql: string, params: bytes) -> NativeReply;
     fn hew_sqlite_result_rows(result: i64) -> i64;
     fn hew_sqlite_result_cols(result: i64) -> i64;
     fn hew_sqlite_result_column(result: i64, index: i64) -> bytes;
     fn hew_sqlite_result_cell_kind(result: i64, row: i64, column: i64) -> i32;
     fn hew_sqlite_result_cell(result: i64, row: i64, column: i64) -> bytes;
     fn hew_sqlite_result_free(result: i64);
-    fn hew_sqlite_close(connection: i64);
     fn hew_sqlite_last_error_kind() -> i32;
     fn hew_sqlite_last_error() -> string;
 }

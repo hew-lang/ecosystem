@@ -1,7 +1,7 @@
 //! A typed, actor-owned Redis client.
 //!
 //! The actor serializes access to its connection. Every command declares
-//! `fails RedisError`, so a reply is `Result<T, ActorError<RedisError>>` and a
+//! `fails RedisError`, so a reply is `Result<T, ActorError<RedisError, Req>>` and a
 //! command failure arrives as `.Err(.Failed(error))`. A missing key, field, or
 //! list element is represented by `Lookup.Missing`, never an empty-string
 //! sentinel. Native resources are owned `#[resource]` values and close
@@ -18,13 +18,13 @@
 //!     match client.set("greeting", "hello".to_bytes()) {
 //!         .Ok(_) => {}
 //!         .Err(.Failed(error)) => println(redis.error_message(error)),
-//!         .Err(_) => println("Redis actor stopped before replying"),
+//!         .Err(_) => println("Redis actor did not reply"),
 //!     }
 //!     match client.get("greeting") {
 //!         .Ok(.Value(value)) => println(utf8.decode_lossy(value)),
 //!         .Ok(.Missing) => println("key is missing"),
 //!         .Err(.Failed(error)) => println(redis.error_message(error)),
-//!         .Err(_) => println("Redis actor stopped before replying"),
+//!         .Err(_) => println("Redis actor did not reply"),
 //!     }
 //!     stop(client);
 //!     stopped(client);
@@ -46,6 +46,14 @@ pub enum RedisError {
     /// The native layer reported an unclassified failure.
     Internal(string) @5;
 }
+
+impl Display for RedisError {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for RedisError {}
 
 /// Return the diagnostic carried by a `RedisError`.
 pub fn error_message(error: RedisError) -> string {
@@ -114,12 +122,39 @@ fn native_error() -> RedisError {
     }, message)
 }
 
-// The blocking pool returns an owned reply. The caller can resume on a
-// different worker, where the native thread's last error is unavailable.
-type SubscriptionReply {
+#[opaque]
+#[resource]
+type RedisConnection {
+}
+
+impl RedisConnection {
+    fn close(consume self) {
+        unsafe {
+            hew_redis_close(self);
+        }
+    }
+}
+
+// The native call and the resumed actor may run on different threads.
+type NativeReply {
     kind: i32;
     message: string;
-    value: bytes;
+    value: i64;
+    data: bytes;
+}
+
+fn checked(reply: Result<NativeReply, OffloadError>) -> NativeReply fails RedisError {
+    match reply {
+        .Ok(result) => {
+            if result.kind != 0 {
+                return error native_error_from(result.kind, result.message);
+            }
+            result
+        }
+        .Err(.TimedOut) => return error .Timeout("Redis deadline expired"),
+        .Err(.Failed) => return error .Internal("Redis call could not run on the blocking pool"),
+        .Err(_) => return error .Internal("Redis call ended with an unrecognized offload error"),
+    }
 }
 
 #[resource]
@@ -219,18 +254,9 @@ fn lookup_result(consume result: StringResource) -> Result<Lookup, RedisError> {
     }
 }
 
-fn checked_count(value: i64) -> Result<i64, RedisError> {
-    if unsafe {
-        hew_redis_last_error_kind()
-    } == 0 {
-        .Ok(value)
-    } else {
-        .Err(native_error())
-    }
-}
-
-fn connection_handle(handle: i64, error_kind: i32, error_message: string) -> Result<i64, RedisError> {
-    if handle == 0 { .Err(native_error_from(error_kind, error_message)) } else { .Ok(handle) }
+fn checked_count(reply: Result<NativeReply, OffloadError>) -> i64 fails RedisError {
+    let result = checked(reply)?;
+    result.value
 }
 
 fn native_error_from(kind: i32, message: string) -> RedisError {
@@ -259,72 +285,64 @@ impl NativePipeline {
 
 /// An actor that owns and serializes one Redis connection.
 pub actor Conn {
-    var native_handle: i64 = 0;
-    var connect_error_kind: i32 = 0;
-    var connect_error_message: string = "";
+    let conn: RedisConnection;
+    let ready: Result<NativeReply, RedisError>;
 
     init(options: Options) {
-        native_handle = unsafe {
-            hew_redis_connect(options.url)
+        conn = unsafe {
+            hew_redis_connect()
         };
-        if native_handle == 0 {
-            connect_error_kind = unsafe {
-                hew_redis_last_error_kind()
-            };
-            connect_error_message = match connect_error_kind {
-                1 => "Redis connection could not be opened",
-                2 => "Redis URL is invalid",
-                _ => "Redis connection initialization failed",
-            };
-        }
+        ready = checked(unsafe {
+            hew_redis_open(conn, options.url)
+        });
     }
 
     /// Set an exact binary value.
     receive fn set(key: string, value: bytes) fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
         checked_count(unsafe {
-            hew_redis_set(handle, key, value)
+            hew_redis_set(conn, key, value)
         })?;
     }
 
     /// Get an exact binary value, preserving missing versus present-empty.
     receive fn get(key: string) -> Lookup fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
-        lookup_result(StringResource { handle: unsafe {
-            hew_redis_get(handle, key)
-        } })?
+        let _ = ready?;
+        lookup_result(StringResource { handle: checked_count(unsafe {
+            hew_redis_get(conn, key)
+        })? })?
     }
 
     /// Delete a key and return the number removed.
     receive fn del(key: string) -> i64 fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
         checked_count(unsafe {
-            hew_redis_del(handle, key)
+            hew_redis_del(conn, key)
         })?
     }
 
     /// Set a value with a positive expiration in seconds.
     receive fn set_ex(key: string, value: bytes, ttl_seconds: i64) fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
         checked_count(unsafe {
-            hew_redis_set_ex(handle, key, value, ttl_seconds)
+            hew_redis_set_ex(conn, key, value, ttl_seconds)
         })?;
     }
 
     /// Set a positive expiration and return whether the key existed.
     receive fn expire(key: string, ttl_seconds: i64) -> bool fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
         let changed = checked_count(unsafe {
-            hew_redis_expire(handle, key, ttl_seconds)
+            hew_redis_expire(conn, key, ttl_seconds)
         })?;
         changed == 1
     }
 
     /// Return a typed key-lifetime outcome.
     receive fn ttl(key: string) -> KeyTtl fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
         let seconds = checked_count(unsafe {
-            hew_redis_ttl(handle, key)
+            hew_redis_ttl(conn, key)
         })?;
         match seconds {
             -2 => KeyTtl.Missing,
@@ -335,64 +353,60 @@ pub actor Conn {
 
     /// Atomically increment an integer value and return the new value.
     receive fn incr(key: string) -> i64 fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
-        let value = unsafe {
-            hew_redis_incr(handle, key)
-        };
-        checked_count(value)?
+        let _ = ready?;
+        checked_count(unsafe {
+            hew_redis_incr(conn, key)
+        })?
     }
 
     /// Push a value at the head of a list and return the new length.
     receive fn lpush(key: string, value: bytes) -> i64 fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
         checked_count(unsafe {
-            hew_redis_lpush(handle, key, value)
+            hew_redis_lpush(conn, key, value)
         })?
     }
 
     /// Pop the tail of a list, returning `Missing` for an empty list.
     receive fn rpop(key: string) -> Lookup fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
-        lookup_result(StringResource { handle: unsafe {
-            hew_redis_rpop(handle, key)
-        } })?
+        let _ = ready?;
+        lookup_result(StringResource { handle: checked_count(unsafe {
+            hew_redis_rpop(conn, key)
+        })? })?
     }
 
     /// Set a hash field and return whether it was newly added.
     receive fn hset(key: string, field: string, value: bytes) -> bool fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
         let added = checked_count(unsafe {
-            hew_redis_hset(handle, key, field, value)
+            hew_redis_hset(conn, key, field, value)
         })?;
         added == 1
     }
 
     /// Get a hash field, preserving missing versus empty.
     receive fn hget(key: string, field: string) -> Lookup fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
-        lookup_result(StringResource { handle: unsafe {
-            hew_redis_hget(handle, key, field)
-        } })?
+        let _ = ready?;
+        lookup_result(StringResource { handle: checked_count(unsafe {
+            hew_redis_hget(conn, key, field)
+        })? })?
     }
 
     /// Delete a hash field and return whether it existed.
     receive fn hdel(key: string, field: string) -> bool fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
         let removed = checked_count(unsafe {
-            hew_redis_hdel(handle, key, field)
+            hew_redis_hdel(conn, key, field)
         })?;
         removed == 1
     }
 
     /// Return every hash field and value as wire-safe snapshots.
     receive fn hgetall(key: string) -> Vec<HashEntry> fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
-        let result = HashResource { handle: unsafe {
-            hew_redis_hgetall(handle, key)
-        } };
-        if result.handle == 0 {
-            return error native_error();
-        }
+        let _ = ready?;
+        let result = HashResource { handle: checked_count(unsafe {
+            hew_redis_hgetall(conn, key)
+        })? };
         let count = result.count();
         if count < 0 {
             let error = native_error();
@@ -409,31 +423,28 @@ pub actor Conn {
 
     /// Add a set member and return whether it was newly inserted.
     receive fn sadd(key: string, member: bytes) -> bool fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
         let added = checked_count(unsafe {
-            hew_redis_sadd(handle, key, member)
+            hew_redis_sadd(conn, key, member)
         })?;
         added == 1
     }
 
     /// Remove a set member and return whether it existed.
     receive fn srem(key: string, member: bytes) -> bool fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
         let removed = checked_count(unsafe {
-            hew_redis_srem(handle, key, member)
+            hew_redis_srem(conn, key, member)
         })?;
         removed == 1
     }
 
     /// Return every set member as a wire-safe snapshot.
     receive fn smembers(key: string) -> Vec<SetMember> fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
-        let result = SetResource { handle: unsafe {
-            hew_redis_smembers(handle, key)
-        } };
-        if result.handle == 0 {
-            return error native_error();
-        }
+        let _ = ready?;
+        let result = SetResource { handle: checked_count(unsafe {
+            hew_redis_smembers(conn, key)
+        })? };
         let count = result.count();
         if count < 0 {
             let error = native_error();
@@ -450,36 +461,43 @@ pub actor Conn {
 
     /// Test membership in a set.
     receive fn sismember(key: string, member: bytes) -> bool fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
         let present = checked_count(unsafe {
-            hew_redis_sismember(handle, key, member)
+            hew_redis_sismember(conn, key, member)
         })?;
         present == 1
     }
 
     /// Publish a message and return the subscriber count.
     receive fn publish(channel: string, message: bytes) -> i64 fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
         checked_count(unsafe {
-            hew_redis_publish(handle, channel, message)
+            hew_redis_publish(conn, channel, message)
         })?
     }
 
     /// Wait up to a positive timeout for one subscription message.
     receive fn subscribe_once(channel: string, timeout_ms: i64) -> bytes fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
-        let reply = unsafe {
-            hew_redis_subscription_reply(handle, channel, timeout_ms)
-        };
-        if reply.kind != 0 {
-            return error native_error_from(reply.kind, reply.message);
-        }
-        reply.value
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_redis_subscription_reply(conn, channel, timeout_ms)
+        })?;
+        result.data
+    }
+
+    /// Apply a Hew deadline independently of the subscription socket timeout.
+    receive fn subscribe_once_with_timeout(channel: string, timeout_ms: i64, budget: duration) -> bytes fails RedisError {
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_redis_subscription_reply(conn, channel, timeout_ms, timeout: budget)
+        })?;
+        result.data
     }
 
     /// Execute a complete command pipeline, releasing its native queue on every path.
     receive fn pipeline_exec(commands: Vec<PipelineCommand>) -> i64 fails RedisError {
-        let handle = connection_handle(native_handle, connect_error_kind, connect_error_message)?;
+        let _ = ready?;
+        let count = commands.len();
         let pipeline = NativePipeline { handle: unsafe {
             hew_redis_pipeline_new()
         } };
@@ -504,57 +522,77 @@ pub actor Conn {
                 return error error;
             }
         }
-        let status = unsafe {
-            hew_redis_pipeline_exec(handle, pipeline.handle)
+        let packed = unsafe {
+            hew_redis_pipeline_pack(pipeline.handle)
         };
         pipeline.close();
-        checked_count(status)?
+        checked_count(unsafe {
+            hew_redis_pipeline_exec(conn, packed, count)
+        })?
     }
 
-    /// Release the native connection when the actor stops.
     #[on(stop)]
-    fn release_native_handle() {
-        if native_handle != 0 {
-            unsafe {
-                hew_redis_close(native_handle)
-            };
-            native_handle = 0;
-        }
+    fn disconnect() {
+        let _ = unsafe {
+            hew_redis_disconnect(conn)
+        };
     }
 }
 
 extern "C" {
+    fn hew_redis_connect() -> RedisConnection;
+    fn hew_redis_close(consume conn: RedisConnection);
+    #[blocking_on(conn)]
+    fn hew_redis_disconnect(conn: RedisConnection) -> i32;
+    #[blocking_on(conn)]
+    fn hew_redis_open(conn: RedisConnection, url: string) -> NativeReply;
     fn hew_redis_last_error_kind() -> i32;
     fn hew_redis_last_error() -> string;
-    fn hew_redis_connect(url: string) -> i64;
-    fn hew_redis_close(connection: i64);
-    fn hew_redis_set(connection: i64, key: string, value: bytes) -> i64;
-    fn hew_redis_get(connection: i64, key: string) -> i64;
-    fn hew_redis_del(connection: i64, key: string) -> i64;
-    fn hew_redis_set_ex(connection: i64, key: string, value: bytes, ttl: i64) -> i64;
-    fn hew_redis_expire(connection: i64, key: string, ttl: i64) -> i64;
-    fn hew_redis_ttl(connection: i64, key: string) -> i64;
-    fn hew_redis_incr(connection: i64, key: string) -> i64;
-    fn hew_redis_lpush(connection: i64, key: string, value: bytes) -> i64;
-    fn hew_redis_rpop(connection: i64, key: string) -> i64;
-    fn hew_redis_hset(connection: i64, key: string, field: string, value: bytes) -> i64;
-    fn hew_redis_hget(connection: i64, key: string, field: string) -> i64;
-    fn hew_redis_hdel(connection: i64, key: string, field: string) -> i64;
-    fn hew_redis_hgetall(connection: i64, key: string) -> i64;
+    #[blocking_on(conn)]
+    fn hew_redis_set(conn: RedisConnection, key: string, value: bytes) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_get(conn: RedisConnection, key: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_del(conn: RedisConnection, key: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_set_ex(conn: RedisConnection, key: string, value: bytes, ttl: i64) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_expire(conn: RedisConnection, key: string, ttl: i64) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_ttl(conn: RedisConnection, key: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_incr(conn: RedisConnection, key: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_lpush(conn: RedisConnection, key: string, value: bytes) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_rpop(conn: RedisConnection, key: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_hset(conn: RedisConnection, key: string, field: string, value: bytes) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_hget(conn: RedisConnection, key: string, field: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_hdel(conn: RedisConnection, key: string, field: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_hgetall(conn: RedisConnection, key: string) -> NativeReply;
     fn hew_redis_hgetall_count(result: i64) -> i64;
     fn hew_redis_hgetall_key(result: i64, index: i64) -> string;
     fn hew_redis_hgetall_value(result: i64, index: i64) -> bytes;
     fn hew_redis_hgetall_free(result: i64);
-    fn hew_redis_sadd(connection: i64, key: string, member: bytes) -> i64;
-    fn hew_redis_srem(connection: i64, key: string, member: bytes) -> i64;
-    fn hew_redis_sismember(connection: i64, key: string, member: bytes) -> i64;
-    fn hew_redis_smembers(connection: i64, key: string) -> i64;
+    #[blocking_on(conn)]
+    fn hew_redis_sadd(conn: RedisConnection, key: string, member: bytes) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_srem(conn: RedisConnection, key: string, member: bytes) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_sismember(conn: RedisConnection, key: string, member: bytes) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_smembers(conn: RedisConnection, key: string) -> NativeReply;
     fn hew_redis_smembers_count(result: i64) -> i64;
     fn hew_redis_smembers_get(result: i64, index: i64) -> bytes;
     fn hew_redis_smembers_free(result: i64);
-    fn hew_redis_publish(connection: i64, channel: string, message: bytes) -> i64;
-    #[offload]
-    fn hew_redis_subscription_reply(connection: i64, channel: string, timeout_ms: i64) -> SubscriptionReply;
+    #[blocking_on(conn)]
+    fn hew_redis_publish(conn: RedisConnection, channel: string, message: bytes) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_redis_subscription_reply(conn: RedisConnection, channel: string, timeout_ms: i64) -> NativeReply;
     fn hew_redis_string_status(result: i64) -> i32;
     fn hew_redis_string_value(result: i64) -> bytes;
     fn hew_redis_string_free(result: i64);
@@ -563,6 +601,8 @@ extern "C" {
     fn hew_redis_pipeline_add1(pipeline: i64, command: string, arg1: bytes) -> i64;
     fn hew_redis_pipeline_add2(pipeline: i64, command: string, arg1: bytes, arg2: bytes) -> i64;
     fn hew_redis_pipeline_add3(pipeline: i64, command: string, arg1: bytes, arg2: bytes, arg3: bytes) -> i64;
-    fn hew_redis_pipeline_exec(connection: i64, pipeline: i64) -> i64;
+    fn hew_redis_pipeline_pack(pipeline: i64) -> bytes;
+    #[blocking_on(conn)]
+    fn hew_redis_pipeline_exec(conn: RedisConnection, packed: bytes, count: i64) -> NativeReply;
     fn hew_redis_pipeline_free(pipeline: i64);
 }

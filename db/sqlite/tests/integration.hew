@@ -37,7 +37,7 @@ fn assert_bytes(actual: bytes, expected: bytes) {
     }
 }
 
-fn expect_count(result: Result<i64, ActorError<SqliteError>>, expected: i64) {
+fn expect_count<Req>(result: Result<i64, ActorError<SqliteError, Req>>, expected: i64) {
     match result {
         .Ok(value) => assert(value == expected),
         .Err(.Failed(error)) => panic(sqlite.error_message(error)),
@@ -45,7 +45,7 @@ fn expect_count(result: Result<i64, ActorError<SqliteError>>, expected: i64) {
     }
 }
 
-fn expect_query_error<T>(result: Result<T, ActorError<SqliteError>>) {
+fn expect_query_error<T, Req>(result: Result<T, ActorError<SqliteError, Req>>) {
     match result {
         .Err(.Failed(.Query(message))) => assert(!message.is_empty()),
         _ => assert(false),
@@ -214,4 +214,59 @@ fn typed_parameters_preserve_values() {
     }
     stop(db);
     stopped(db);
+}
+
+fn slow_query() -> string {
+    "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<18000000) SELECT max(i) FROM n"
+}
+
+#[test]
+#[real_time]
+fn deadline_interrupts_query_and_allows_reuse() {
+    let db = database();
+    assert(db.query("SELECT 1").is_ok());
+    let start = instant.now();
+    match db.query_with_timeout(slow_query(), 150ms) {
+        .Err(.Failed(.Timeout(message))) => assert(!message.is_empty()),
+        .Err(.Failed(error)) => panic(sqlite.error_message(error)),
+        _ => panic("expected the driver timeout"),
+    }
+    let elapsed = instant.now().duration_since(start);
+    println(f"sqlite deadline {elapsed.nanos()} ns");
+    assert(elapsed >= 100ms && elapsed < 1s);
+    match db.query("SELECT 1") {
+        .Ok(query) => assert(query.rows.len() == 1),
+        _ => panic("reuse after timeout failed"),
+    }
+    stop(db);
+    stopped(db);
+}
+
+#[test]
+#[real_time]
+fn terminating_a_busy_actor_releases_the_connection() {
+    let previous = unsafe {
+        hew_sqlite_connection_count()
+    };
+    let db = actor_without_close(previous);
+    let start = instant.now();
+    scope {
+        let pending = fork db.query(slow_query());
+        sleep(100ms);
+        terminate(db);
+        stopped(db);
+        match await pending {
+            .Err(_) => {}
+            .Ok(_) => panic("interrupted query completed"),
+        }
+    };
+    while unsafe {
+        hew_sqlite_connection_count()
+    } != previous && instant.now().duration_since(start) < 1s {
+        sleep(5ms);
+    }
+    assert(instant.now().duration_since(start) < 1s);
+    assert(unsafe {
+        hew_sqlite_connection_count()
+    } == previous);
 }

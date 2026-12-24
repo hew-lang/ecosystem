@@ -20,7 +20,7 @@ fn main() {
                 match server.respond_text(200, "Hello from Hew!\n") {
                     .Ok(_) => {}
                     .Err(.Failed(error)) => println(http.error_message(error)),
-                    .Err(_) => println("HTTP server actor stopped before replying"),
+                    .Err(_) => println("HTTP server actor did not reply"),
                 }
                 served = true;
             }
@@ -32,7 +32,7 @@ fn main() {
                 served = true;
             }
             .Err(_) => {
-                println("HTTP server actor stopped before replying");
+                println("HTTP server actor did not reply");
                 served = true;
             }
         }
@@ -78,7 +78,7 @@ uses this readiness call and an assigned port, so it does not depend on port
 details when a request fails.
 
 Every `Server` method that can fail is declared `-> T fails HttpError`, so a
-call replies `Result<T, ActorError<HttpError>>`: the handler's error arrives as
+call replies `Result<T, ActorError<HttpError, Req>>`: the handler's error arrives as
 `.Err(.Failed(error))`, and any other `.Err` means the actor did not reply (for
 example `.Dead` after `stop`). The actor retains
 each accepted connection until a response method or actor stop releases it.

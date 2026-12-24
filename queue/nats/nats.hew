@@ -18,12 +18,12 @@
 //!                 .Ok(.Message(message)) => println(message.data),
 //!                 .Ok(.Missing) => println("no message arrived"),
 //!                 .Err(.Failed(error)) => println(nats.error_message(error)),
-//!                 .Err(_) => println("NATS actor stopped before replying"),
+//!                 .Err(_) => println("NATS actor did not reply"),
 //!             }
 //!             let _ = client.unsubscribe(subscription);
 //!         }
 //!         .Err(.Failed(error)) => println(nats.error_message(error)),
-//!         .Err(_) => println("NATS actor stopped before replying"),
+//!         .Err(_) => println("NATS actor did not reply"),
 //!     }
 //!     stop(client);
 //!     stopped(client);
@@ -43,6 +43,14 @@ pub enum NatsError {
     /// The native layer reported an unclassified failure.
     Internal(string) @5;
 }
+
+impl Display for NatsError {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for NatsError {}
 
 /// Return the diagnostic carried by a NATS error.
 pub fn error_message(error: NatsError) -> string {

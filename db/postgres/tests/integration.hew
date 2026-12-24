@@ -29,7 +29,7 @@ fn assert_bytes(actual: bytes, expected: bytes) {
     }
 }
 
-fn expect_count(result: Result<i64, ActorError<PostgresError>>, expected: i64) {
+fn expect_count<Req>(result: Result<i64, ActorError<PostgresError, Req>>, expected: i64) {
     match result {
         .Ok(value) => assert(value == expected),
         .Err(.Failed(error)) => panic(postgres.error_message(error)),
@@ -37,14 +37,14 @@ fn expect_count(result: Result<i64, ActorError<PostgresError>>, expected: i64) {
     }
 }
 
-fn expect_query_error<T>(result: Result<T, ActorError<PostgresError>>) {
+fn expect_query_error<T, Req>(result: Result<T, ActorError<PostgresError, Req>>) {
     match result {
         .Err(.Failed(.Query(message))) => assert(!message.is_empty()),
         _ => assert(false),
     }
 }
 
-fn expect_query_error_reporting<T>(result: Result<T, ActorError<PostgresError>>, expected: string) {
+fn expect_query_error_reporting<T, Req>(result: Result<T, ActorError<PostgresError, Req>>, expected: string) {
     match result {
         .Err(.Failed(.Query(message))) => assert(message.contains(expected)),
         _ => assert(false),
@@ -211,6 +211,28 @@ fn typed_parameters_preserve_values() {
     match db.query_params("SELECT 1", Vec.new()) {
         .Ok(query) => assert(query.rows.len() == 1),
         _ => panic("empty parameter list failed"),
+    }
+    stop(db);
+    stopped(db);
+}
+
+#[test]
+#[real_time]
+fn deadline_interrupts_query_and_allows_reuse() {
+    let db = connection();
+    assert(db.query("SELECT 1").is_ok());
+    let start = instant.now();
+    match db.query_with_timeout("SELECT 1 FROM pg_sleep(2)", 150ms) {
+        .Err(.Failed(.Timeout(message))) => assert(!message.is_empty()),
+        .Err(.Failed(error)) => panic(postgres.error_message(error)),
+        _ => panic("expected the driver timeout"),
+    }
+    let elapsed = instant.now().duration_since(start);
+    println(f"postgres deadline {elapsed.nanos()} ns");
+    assert(elapsed >= 100ms && elapsed < 1s);
+    match db.query("SELECT 1") {
+        .Ok(query) => assert(query.rows.len() == 1),
+        _ => panic("reuse after timeout failed"),
     }
     stop(db);
     stopped(db);

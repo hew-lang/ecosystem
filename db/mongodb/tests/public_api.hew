@@ -2,7 +2,7 @@
 
 import hew.db.mongodb;
 
-fn assert_connect_error(result: Result<i64, ActorError<mongodb.MongoError>>) {
+fn assert_connect_error<Req>(result: Result<i64, ActorError<mongodb.MongoError, Req>>) {
     match result {
         .Err(.Failed(.Connect(message))) => assert(!message.is_empty()),
         _ => panic("expected MongoError.Connect"),

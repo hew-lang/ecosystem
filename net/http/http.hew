@@ -20,11 +20,11 @@
 //!             match server.respond_text(200, "Hello from Hew!") {
 //!                 .Ok(_) => {}
 //!                 .Err(.Failed(error)) => println(http.error_message(error)),
-//!                 .Err(_) => println("HTTP server actor stopped before replying"),
+//!                 .Err(_) => println("HTTP server actor did not reply"),
 //!             }
 //!         }
 //!         .Err(.Failed(error)) => println(http.error_message(error)),
-//!         .Err(_) => println("HTTP server actor stopped before replying"),
+//!         .Err(_) => println("HTTP server actor did not reply"),
 //!     }
 //!     stop(server);
 //!     stopped(server);
@@ -60,6 +60,14 @@ pub enum HttpError {
     /// The native layer reported an unclassified failure.
     Internal(string) @13;
 }
+
+impl Display for HttpError {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for HttpError {}
 
 /// Return the diagnostic carried by an `HttpError`.
 pub fn error_message(error: HttpError) -> string {

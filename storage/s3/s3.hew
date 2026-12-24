@@ -19,6 +19,14 @@ pub enum S3Error {
     Internal(string) @10;
 }
 
+impl Display for S3Error {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for S3Error {}
+
 /// Return the diagnostic carried by an S3 error.
 pub fn error_message(error: S3Error) -> string {
     match error {

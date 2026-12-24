@@ -29,7 +29,7 @@ hew run --pkg-path . image/magick/examples/basic.hew
 ## Example
 
 Save this as `main.hew` in a project depending on
-`hew.image.magick = "0.7.4"`:
+`hew.image.magick = "0.7.5"`:
 
 ```hew
 import hew.image.magick;
@@ -52,7 +52,7 @@ fn main() {
     match decoded.format() {
         .Ok(value) => println(value),
         .Err(.Failed(error)) => println(magick.error_message(error)),
-        .Err(_) => println("image actor stopped before replying"),
+        .Err(_) => println("image actor did not reply"),
     }
     stop(decoded);
     stopped(decoded);
@@ -63,7 +63,7 @@ The checked example lives at [`examples/basic.hew`](examples/basic.hew); it
 writes `magick-example.png` beside you and prints `magick-example.png is PNG`.
 
 Every `Image` method declares `fails MagickError`, so a call replies
-`Result<T, ActorError<MagickError>>`: `.Ok(value)` on success,
+`Result<T, ActorError<MagickError, Req>>`: `.Ok(value)` on success,
 `.Err(.Failed(error))` for an image error, and another `.Err` variant when the
 actor could not answer (for example `.Dead` after it stopped). The transforms
 (`resize`, `crop`, `rotate`, `blur`, `sharpen`, `flip`, `flop`, `thumbnail`)

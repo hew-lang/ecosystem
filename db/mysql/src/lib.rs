@@ -9,9 +9,8 @@
 
 //! Native `MySQL` support for `hew.db.mysql`.
 //!
-//! Opaque integer handles own connections and immutable query results. A
-//! connection is cloned out of its registry before its mutex is acquired, so
-//! registry locks never span network I/O.
+//! The actor owns a boxed connection. Only its independent interrupt
+//! capability can race an operation on the session.
 
 #[cfg(test)]
 use hew_cabi::string::string_release;
@@ -155,29 +154,15 @@ unsafe fn sql_input<'a>(value: *const HewString) -> Option<&'a str> {
     }
 }
 
-struct MysqlConnection {
-    inner: mysql::PooledConn,
-}
-
-impl std::fmt::Debug for MysqlConnection {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("MysqlConnection")
-            .finish_non_exhaustive()
-    }
-}
-
 #[derive(Debug)]
 struct MysqlResult {
     columns: Vec<String>,
     rows: Vec<Vec<Option<Vec<u8>>>>,
 }
 
-static CONNECTIONS: LazyLock<Mutex<HashMap<i64, Arc<Mutex<MysqlConnection>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static OPEN: AtomicI64 = AtomicI64::new(0);
 static RESULTS: LazyLock<Mutex<HashMap<i64, Arc<MysqlResult>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static NEXT_CONNECTION: AtomicI64 = AtomicI64::new(1);
 static NEXT_RESULT: AtomicI64 = AtomicI64::new(1);
 
 fn register<T>(
@@ -233,10 +218,6 @@ fn unregister<T>(registry: &Mutex<HashMap<i64, Arc<T>>>, handle: i64) {
         }
         Err(_) => std::process::abort(),
     }
-}
-
-fn connection(handle: i64) -> Option<Arc<Mutex<MysqlConnection>>> {
-    registered(&CONNECTIONS, handle, "connection")
 }
 
 fn result(handle: i64) -> Option<Arc<MysqlResult>> {
@@ -309,43 +290,117 @@ fn query_result_to_value<P: mysql::prelude::Protocol>(
     Ok(MysqlResult { columns, rows })
 }
 
-/// Connect using an exact UTF-8 `MySQL` URL.
-///
-/// # Safety
-/// `url` must be a managed Hew string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_mysql_connect(url: *const HewString) -> i64 {
-    clear_error();
-    let url = unsafe { string_as_str(url) };
-    let pool = match mysql::Pool::new(url) {
-        Ok(pool) => pool,
-        Err(error) => {
-            set_error(
-                ErrorKind::Connect,
-                format!("MySQL connection failed: {error}"),
-            );
-            return 0;
-        }
-    };
-    match pool.get_conn() {
-        Ok(inner) => register(
-            &CONNECTIONS,
-            &NEXT_CONNECTION,
-            Mutex::new(MysqlConnection { inner }),
-            "connection",
-        ),
-        Err(error) => {
-            set_error(
-                ErrorKind::Connect,
-                format!("MySQL connection failed: {error}"),
-            );
-            0
-        }
+#[derive(Debug)]
+#[repr(C)]
+pub struct NativeReply {
+    kind: i32,
+    message: *mut HewString,
+    value: i64,
+}
+
+// Capture the diagnostic on the same thread as the driver call.
+fn reply(value: i64) -> NativeReply {
+    NativeReply {
+        kind: hew_mysql_last_error_kind(),
+        message: hew_mysql_last_error(),
+        value,
     }
 }
 
+struct Session {
+    inner: mysql::Conn,
+    pending: i64,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        hew_mysql_result_free(self.pending);
+        OPEN.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub struct MysqlConnection {
+    session: hew_ecosystem_db_sql::SessionSlot<Session>,
+    interrupt: std::sync::OnceLock<(mysql::Opts, u32, String)>,
+    cancel: hew_ecosystem_db_sql::Cancellation,
+}
+
+impl std::fmt::Debug for MysqlConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MysqlConnection").finish_non_exhaustive()
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn hew_mysql_connect() -> Box<MysqlConnection> {
+    Box::default()
+}
+
+/// # Safety
+/// The actor supplies a live managed string and a fresh connection.
+#[no_mangle]
+pub unsafe extern "C" fn hew_mysql_open(
+    conn: &MysqlConnection,
+    url: *const HewString,
+) -> NativeReply {
+    clear_error();
+    let url = unsafe { string_as_str(url) };
+    match mysql::Opts::from_url(url)
+        .map_err(mysql::Error::from)
+        .and_then(|opts| mysql::Conn::new(opts.clone()).map(|inner| (inner, opts)))
+    {
+        Ok((mut inner, opts)) => {
+            // Connection IDs are local to a server. A second connection
+            // through the same DNS name may reach another MySQL instance.
+            if let Ok(Some(uuid)) = inner.query_first::<String, _>("SELECT @@server_uuid") {
+                let _ = conn.interrupt.set((opts, inner.connection_id(), uuid));
+            }
+            OPEN.fetch_add(1, Ordering::Relaxed);
+            *conn.session.lock() = Some(Session { inner, pending: 0 });
+        }
+        Err(error) => set_error(
+            ErrorKind::Connect,
+            format!("MySQL connection failed: {error}"),
+        ),
+    }
+    reply(0)
+}
+
+#[no_mangle]
+pub extern "C" fn db_mysql_interrupt(conn: &MysqlConnection) {
+    let Some((opts, id, uuid)) = conn.interrupt.get() else {
+        return;
+    };
+    let (opts, id, uuid) = (opts.clone(), *id, uuid.clone());
+    conn.cancel.request(move || {
+        let limit = Some(std::time::Duration::from_secs(1));
+        let opts = mysql::OptsBuilder::from_opts(opts)
+            .tcp_connect_timeout(limit)
+            .read_timeout(limit)
+            .write_timeout(limit);
+        if let Ok(mut side) = mysql::Conn::new(opts) {
+            if matches!(side.query_first::<String, _>("SELECT @@server_uuid"), Ok(Some(server)) if server == uuid) {
+                let _ = side.query_drop(format!("KILL QUERY {id}"));
+            }
+        }
+    });
+}
+
+fn run(conn: &MysqlConnection, operation: impl FnOnce(&mut Session) -> i64) -> NativeReply {
+    let mut guard = conn.session.lock();
+    let Some(session) = guard.as_mut() else {
+        set_error(ErrorKind::Closed, "MySQL connection is closed");
+        return reply(0);
+    };
+    // A deadline can discard a successful reply before NativeResult exists.
+    // Its monotonic key is safe to retire again after a normal close.
+    hew_mysql_result_free(std::mem::take(&mut session.pending));
+    reply(conn.cancel.run(|| operation(session)))
+}
+
 unsafe fn execute_impl(
-    handle: i64,
+    connection: &mut Session,
     sql: *const HewString,
     params: Option<*const BytesTriple>,
 ) -> i64 {
@@ -360,13 +415,6 @@ unsafe fn execute_impl(
         driver_params(params)
     } else {
         Vec::new()
-    };
-    let Some(connection) = connection(handle) else {
-        return 0;
-    };
-    let Ok(mut connection) = connection.lock() else {
-        set_error(ErrorKind::Internal, "MySQL connection lock is unavailable");
-        return 0;
     };
     let operation = if params.is_some() {
         connection
@@ -390,30 +438,8 @@ unsafe fn execute_impl(
     }
 }
 
-/// Execute SQL.
-///
-/// # Safety
-/// `sql` must be a managed Hew string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_mysql_execute(handle: i64, sql: *const HewString) -> i64 {
-    unsafe { execute_impl(handle, sql, None) }
-}
-
-/// Execute parameterized SQL.
-///
-/// # Safety
-/// The SQL string must be a managed Hew string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_mysql_execute_params(
-    handle: i64,
-    sql: *const HewString,
-    params: *const BytesTriple,
-) -> i64 {
-    unsafe { execute_impl(handle, sql, Some(params)) }
-}
-
 unsafe fn query_impl(
-    handle: i64,
+    connection: &mut Session,
     sql: *const HewString,
     params: Option<*const BytesTriple>,
 ) -> i64 {
@@ -429,13 +455,6 @@ unsafe fn query_impl(
     } else {
         Vec::new()
     };
-    let Some(connection) = connection(handle) else {
-        return 0;
-    };
-    let Ok(mut connection) = connection.lock() else {
-        set_error(ErrorKind::Internal, "MySQL connection lock is unavailable");
-        return 0;
-    };
     let value = if params.is_some() {
         connection
             .inner
@@ -450,7 +469,10 @@ unsafe fn query_impl(
             .and_then(query_result_to_value)
     };
     match value {
-        Ok(value) => register(&RESULTS, &NEXT_RESULT, value, "query result"),
+        Ok(value) => {
+            connection.pending = register(&RESULTS, &NEXT_RESULT, value, "query result");
+            connection.pending
+        }
         Err(error) => {
             set_error(ErrorKind::Query, format!("MySQL query failed: {error}"));
             0
@@ -458,26 +480,50 @@ unsafe fn query_impl(
     }
 }
 
-/// Query SQL.
-///
 /// # Safety
-/// `sql` must be a managed Hew string.
+/// The SQL string and any parameter bytes are borrowed for this call.
 #[no_mangle]
-pub unsafe extern "C" fn hew_mysql_query(handle: i64, sql: *const HewString) -> i64 {
-    unsafe { query_impl(handle, sql, None) }
+pub unsafe extern "C" fn hew_mysql_execute(
+    conn: &MysqlConnection,
+    sql: *const HewString,
+) -> NativeReply {
+    run(conn, |session| unsafe { execute_impl(session, sql, None) })
 }
 
-/// Query parameterized SQL.
-///
 /// # Safety
-/// The SQL string must be a managed Hew string.
+/// The SQL string and any parameter bytes are borrowed for this call.
 #[no_mangle]
-pub unsafe extern "C" fn hew_mysql_query_params(
-    handle: i64,
+pub unsafe extern "C" fn hew_mysql_execute_params(
+    conn: &MysqlConnection,
     sql: *const HewString,
     params: *const BytesTriple,
-) -> i64 {
-    unsafe { query_impl(handle, sql, Some(params)) }
+) -> NativeReply {
+    run(conn, |session| unsafe {
+        execute_impl(session, sql, Some(params))
+    })
+}
+
+/// # Safety
+/// The SQL string and any parameter bytes are borrowed for this call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_mysql_query(
+    conn: &MysqlConnection,
+    sql: *const HewString,
+) -> NativeReply {
+    run(conn, |session| unsafe { query_impl(session, sql, None) })
+}
+
+/// # Safety
+/// The SQL string and any parameter bytes are borrowed for this call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_mysql_query_params(
+    conn: &MysqlConnection,
+    sql: *const HewString,
+    params: *const BytesTriple,
+) -> NativeReply {
+    run(conn, |session| unsafe {
+        query_impl(session, sql, Some(params))
+    })
 }
 
 #[no_mangle]
@@ -582,23 +628,26 @@ pub extern "C" fn hew_mysql_result_cell(handle: i64, row: i64, column: i64) -> B
 
 #[no_mangle]
 pub extern "C" fn hew_mysql_result_free(handle: i64) {
+    if handle == 0 {
+        return;
+    }
     unregister(&RESULTS, handle);
 }
 
 #[no_mangle]
-pub extern "C" fn hew_mysql_close(handle: i64) {
-    unregister(&CONNECTIONS, handle);
+pub extern "C" fn hew_mysql_disconnect(conn: &MysqlConnection) -> i32 {
+    conn.session.lock().take();
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn hew_mysql_close(conn: Box<MysqlConnection>) {
+    drop(conn);
 }
 
 #[no_mangle]
 pub extern "C" fn hew_mysql_connection_count() -> i64 {
-    let Ok(values) = CONNECTIONS.lock() else {
-        std::process::abort();
-    };
-    let Ok(count) = i64::try_from(values.len()) else {
-        std::process::abort();
-    };
-    count
+    OPEN.load(Ordering::Relaxed)
 }
 
 #[no_mangle]
@@ -614,6 +663,14 @@ pub extern "C" fn hew_mysql_last_error() -> *mut HewString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl NativeReply {
+        fn into_value(self) -> i64 {
+            assert_eq!(self.kind, hew_mysql_last_error_kind());
+            unsafe { string_release(self.message) };
+            self.value
+        }
+    }
 
     fn last_error_message() -> String {
         let message = hew_mysql_last_error();
@@ -631,9 +688,12 @@ mod tests {
     }
 
     #[test]
-    fn invalid_handles_fail_closed_with_typed_error() {
+    fn unopened_connection_and_stale_result_fail_closed_with_typed_error() {
         let sql = string_from_str("SELECT 1");
-        assert_eq!(unsafe { hew_mysql_execute(987_654, sql) }, 0);
+        assert_eq!(
+            unsafe { hew_mysql_execute(&hew_mysql_connect(), sql) }.into_value(),
+            0
+        );
         unsafe { string_release(sql) };
         assert_eq!(hew_mysql_last_error_kind(), ErrorKind::Closed as i32);
         assert!(last_error_message().contains("is closed"));
@@ -666,12 +726,13 @@ mod tests {
         let url = std::env::var("HEW_MYSQL_URL")
             .unwrap_or_else(|_| "mysql://hew:hew@127.0.0.1:3306/hew_test".to_owned());
         let url = string_from_str(&url);
-        let handle = unsafe { hew_mysql_connect(url) };
+        let handle = hew_mysql_connect();
+        unsafe { hew_mysql_open(&handle, url) }.into_value();
         unsafe { string_release(url) };
-        assert!(handle > 0, "{}", last_error_message());
+        assert!(handle.session.lock().is_some(), "{}", last_error_message());
         let sql =
             string_from_str("SELECT '' AS empty_value, NULL AS missing_value, 41 AS count_value");
-        let result = unsafe { hew_mysql_query(handle, sql) };
+        let result = unsafe { hew_mysql_query(&handle, sql) }.into_value();
         unsafe { string_release(sql) };
         assert!(result > 0, "{}", last_error_message());
         assert_eq!(hew_mysql_result_rows(result), 1);
@@ -682,10 +743,11 @@ mod tests {
         hew_mysql_result_free(result);
 
         let sql = string_from_str("SELECT * FROM répertoire_des_requêtes_雪");
-        assert_eq!(unsafe { hew_mysql_query(handle, sql) }, 0);
+        assert_eq!(unsafe { hew_mysql_query(&handle, sql) }.into_value(), 0);
         unsafe { string_release(sql) };
         assert_eq!(hew_mysql_last_error_kind(), ErrorKind::Query as i32);
         assert!(last_error_message().contains("répertoire_des_requêtes_雪"));
+        hew_mysql_disconnect(&handle);
         hew_mysql_close(handle);
     }
 }

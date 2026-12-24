@@ -9,9 +9,8 @@
 
 //! Native `SQLite` support for `hew.db.sqlite`.
 //!
-//! Connections and query results are registered under opaque integer handles.
-//! Registry guards are released before a connection mutex is acquired, so no
-//! registry lock spans database I/O.
+//! The actor owns a boxed connection. Only its independent interrupt
+//! capability can race an operation on the session.
 
 #[cfg(test)]
 use hew_cabi::string::string_release;
@@ -154,21 +153,14 @@ unsafe fn sql_input<'a>(value: *const HewString) -> Option<&'a str> {
 }
 
 #[derive(Debug)]
-struct SqliteConnection {
-    inner: rusqlite::Connection,
-}
-
-#[derive(Debug)]
 struct SqliteResult {
     columns: Vec<String>,
     rows: Vec<Vec<Option<Vec<u8>>>>,
 }
 
-static CONNECTIONS: LazyLock<Mutex<HashMap<i64, Arc<Mutex<SqliteConnection>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static OPEN: AtomicI64 = AtomicI64::new(0);
 static RESULTS: LazyLock<Mutex<HashMap<i64, Arc<SqliteResult>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static NEXT_CONNECTION: AtomicI64 = AtomicI64::new(1);
 static NEXT_RESULT: AtomicI64 = AtomicI64::new(1);
 
 fn next_handle(counter: &AtomicI64) -> Option<i64> {
@@ -230,10 +222,6 @@ fn unregister<T>(registry: &Mutex<HashMap<i64, Arc<T>>>, handle: i64) {
     }
 }
 
-fn connection(handle: i64) -> Option<Arc<Mutex<SqliteConnection>>> {
-    registered(&CONNECTIONS, handle, "connection")
-}
-
 fn result(handle: i64) -> Option<Arc<SqliteResult>> {
     registered(&RESULTS, handle, "query result")
 }
@@ -255,7 +243,7 @@ fn driver_params(params: Vec<hew_ecosystem_db_sql::Param>) -> Vec<rusqlite::type
 }
 
 fn query_result(
-    connection: &mut SqliteConnection,
+    connection: &mut Session,
     sql: &str,
     params: &[&dyn rusqlite::types::ToSql],
 ) -> Result<SqliteResult, rusqlite::Error> {
@@ -284,46 +272,97 @@ fn query_result(
     Ok(SqliteResult { columns, rows })
 }
 
-/// Open a `SQLite` database from an exact UTF-8 path.
-///
-/// # Safety
-/// `path` must be a managed Hew string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_sqlite_open(path: *const HewString) -> i64 {
-    clear_error();
-    let path = unsafe { string_as_str(path) };
-    match rusqlite::Connection::open(path) {
-        Ok(inner) => register(
-            &CONNECTIONS,
-            &NEXT_CONNECTION,
-            Mutex::new(SqliteConnection { inner }),
-            "connection",
-        ),
-        Err(error) => {
-            set_error(
-                ErrorKind::Open,
-                format!("could not open SQLite database: {error}"),
-            );
-            0
-        }
+#[derive(Debug)]
+#[repr(C)]
+pub struct NativeReply {
+    kind: i32,
+    message: *mut HewString,
+    value: i64,
+}
+
+// Capture the diagnostic on the same thread as the driver call.
+fn reply(value: i64) -> NativeReply {
+    NativeReply {
+        kind: hew_sqlite_last_error_kind(),
+        message: hew_sqlite_last_error(),
+        value,
     }
 }
 
-/// Execute SQL against a registered connection.
-///
-/// # Safety
-/// `sql` must be a managed Hew string.
+struct Session {
+    inner: rusqlite::Connection,
+    pending: i64,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        hew_sqlite_result_free(self.pending);
+        OPEN.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub struct SqliteConnection {
+    session: hew_ecosystem_db_sql::SessionSlot<Session>,
+    interrupt: std::sync::OnceLock<rusqlite::InterruptHandle>,
+}
+
+impl std::fmt::Debug for SqliteConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqliteConnection").finish_non_exhaustive()
+    }
+}
+
 #[no_mangle]
-pub unsafe extern "C" fn hew_sqlite_execute(handle: i64, sql: *const HewString) -> i64 {
+pub extern "C" fn hew_sqlite_connect() -> Box<SqliteConnection> {
+    Box::default()
+}
+
+/// # Safety
+/// The actor supplies a live managed string and a fresh connection.
+#[no_mangle]
+pub unsafe extern "C" fn hew_sqlite_open(
+    conn: &SqliteConnection,
+    path: *const HewString,
+) -> NativeReply {
+    clear_error();
+    let path = unsafe { string_as_str(path) };
+    match rusqlite::Connection::open(path) {
+        Ok(inner) => {
+            let _ = conn.interrupt.set(inner.get_interrupt_handle());
+            OPEN.fetch_add(1, Ordering::Relaxed);
+            *conn.session.lock() = Some(Session { inner, pending: 0 });
+        }
+        Err(error) => set_error(
+            ErrorKind::Open,
+            format!("could not open SQLite database: {error}"),
+        ),
+    }
+    reply(0)
+}
+
+#[no_mangle]
+pub extern "C" fn db_sqlite_interrupt(conn: &SqliteConnection) {
+    if let Some(handle) = conn.interrupt.get() {
+        handle.interrupt();
+    }
+}
+
+fn run(conn: &SqliteConnection, operation: impl FnOnce(&mut Session) -> i64) -> NativeReply {
+    let mut guard = conn.session.lock();
+    let Some(session) = guard.as_mut() else {
+        set_error(ErrorKind::Closed, "SQLite connection is closed");
+        return reply(0);
+    };
+    // A deadline can discard a successful reply before NativeResult exists.
+    // Its monotonic key is safe to retire again after a normal close.
+    hew_sqlite_result_free(std::mem::take(&mut session.pending));
+    reply(operation(session))
+}
+
+unsafe fn execute_impl(connection: &mut Session, sql: *const HewString) -> i64 {
     clear_error();
     let Some(sql) = (unsafe { sql_input(sql) }) else {
-        return 0;
-    };
-    let Some(connection) = connection(handle) else {
-        return 0;
-    };
-    let Ok(connection) = connection.lock() else {
-        set_error(ErrorKind::Internal, "SQLite connection lock is unavailable");
         return 0;
     };
     match connection.inner.execute_batch(sql) {
@@ -341,13 +380,8 @@ pub unsafe extern "C" fn hew_sqlite_execute(handle: i64, sql: *const HewString) 
     }
 }
 
-/// Execute parameterized SQL against a registered connection.
-///
-/// # Safety
-/// The SQL string must be a managed Hew string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_sqlite_execute_params(
-    handle: i64,
+unsafe fn execute_params_impl(
+    connection: &mut Session,
     sql: *const HewString,
     params: *const BytesTriple,
 ) -> i64 {
@@ -356,13 +390,6 @@ pub unsafe extern "C" fn hew_sqlite_execute_params(
         return 0;
     };
     let Some(params) = (unsafe { params_input(params) }) else {
-        return 0;
-    };
-    let Some(connection) = connection(handle) else {
-        return 0;
-    };
-    let Ok(connection) = connection.lock() else {
-        set_error(ErrorKind::Internal, "SQLite connection lock is unavailable");
         return 0;
     };
     let values = driver_params(params);
@@ -386,7 +413,7 @@ pub unsafe extern "C" fn hew_sqlite_execute_params(
 }
 
 unsafe fn query_impl(
-    handle: i64,
+    connection: &mut Session,
     sql: *const HewString,
     params: Option<*const BytesTriple>,
 ) -> i64 {
@@ -406,15 +433,11 @@ unsafe fn query_impl(
         .iter()
         .map(|value| value as &dyn rusqlite::types::ToSql)
         .collect::<Vec<_>>();
-    let Some(connection) = connection(handle) else {
-        return 0;
-    };
-    let Ok(mut connection) = connection.lock() else {
-        set_error(ErrorKind::Internal, "SQLite connection lock is unavailable");
-        return 0;
-    };
-    match query_result(&mut connection, sql, parameters.as_slice()) {
-        Ok(value) => register(&RESULTS, &NEXT_RESULT, value, "query result"),
+    match query_result(connection, sql, parameters.as_slice()) {
+        Ok(value) => {
+            connection.pending = register(&RESULTS, &NEXT_RESULT, value, "query result");
+            connection.pending
+        }
         Err(error) => {
             set_error(ErrorKind::Query, format!("SQLite query failed: {error}"));
             0
@@ -422,26 +445,50 @@ unsafe fn query_impl(
     }
 }
 
-/// Query SQL and return an owned result handle.
-///
 /// # Safety
-/// `sql` must be a managed Hew string.
+/// The SQL string and any parameter bytes are borrowed for this call.
 #[no_mangle]
-pub unsafe extern "C" fn hew_sqlite_query(handle: i64, sql: *const HewString) -> i64 {
-    unsafe { query_impl(handle, sql, None) }
+pub unsafe extern "C" fn hew_sqlite_execute(
+    conn: &SqliteConnection,
+    sql: *const HewString,
+) -> NativeReply {
+    run(conn, |session| unsafe { execute_impl(session, sql) })
 }
 
-/// Query parameterized SQL and return an owned result handle.
-///
 /// # Safety
-/// The SQL string must be a managed Hew string.
+/// The SQL string and any parameter bytes are borrowed for this call.
 #[no_mangle]
-pub unsafe extern "C" fn hew_sqlite_query_params(
-    handle: i64,
+pub unsafe extern "C" fn hew_sqlite_execute_params(
+    conn: &SqliteConnection,
     sql: *const HewString,
     params: *const BytesTriple,
-) -> i64 {
-    unsafe { query_impl(handle, sql, Some(params)) }
+) -> NativeReply {
+    run(conn, |session| unsafe {
+        execute_params_impl(session, sql, params)
+    })
+}
+
+/// # Safety
+/// The SQL string and any parameter bytes are borrowed for this call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_sqlite_query(
+    conn: &SqliteConnection,
+    sql: *const HewString,
+) -> NativeReply {
+    run(conn, |session| unsafe { query_impl(session, sql, None) })
+}
+
+/// # Safety
+/// The SQL string and any parameter bytes are borrowed for this call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_sqlite_query_params(
+    conn: &SqliteConnection,
+    sql: *const HewString,
+    params: *const BytesTriple,
+) -> NativeReply {
+    run(conn, |session| unsafe {
+        query_impl(session, sql, Some(params))
+    })
 }
 
 #[no_mangle]
@@ -549,23 +596,26 @@ pub extern "C" fn hew_sqlite_result_cell(handle: i64, row: i64, column: i64) -> 
 
 #[no_mangle]
 pub extern "C" fn hew_sqlite_result_free(handle: i64) {
+    if handle == 0 {
+        return;
+    }
     unregister(&RESULTS, handle);
 }
 
 #[no_mangle]
-pub extern "C" fn hew_sqlite_close(handle: i64) {
-    unregister(&CONNECTIONS, handle);
+pub extern "C" fn hew_sqlite_disconnect(conn: &SqliteConnection) -> i32 {
+    conn.session.lock().take();
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn hew_sqlite_close(conn: Box<SqliteConnection>) {
+    drop(conn);
 }
 
 #[no_mangle]
 pub extern "C" fn hew_sqlite_connection_count() -> i64 {
-    let Ok(values) = CONNECTIONS.lock() else {
-        std::process::abort();
-    };
-    let Ok(count) = i64::try_from(values.len()) else {
-        std::process::abort();
-    };
-    count
+    OPEN.load(Ordering::Relaxed)
 }
 
 #[no_mangle]
@@ -582,26 +632,35 @@ pub extern "C" fn hew_sqlite_last_error() -> *mut HewString {
 mod tests {
     use super::*;
 
+    impl NativeReply {
+        fn into_value(self) -> i64 {
+            assert_eq!(self.kind, hew_sqlite_last_error_kind());
+            unsafe { string_release(self.message) };
+            self.value
+        }
+    }
+
     static CONNECTION_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    fn open_memory() -> i64 {
+    fn open_memory() -> Box<SqliteConnection> {
         let path = string_from_str(":memory:");
-        let handle = unsafe { hew_sqlite_open(path) };
+        let handle = hew_sqlite_connect();
+        unsafe { hew_sqlite_open(&handle, path) }.into_value();
         unsafe { string_release(path) };
-        assert!(handle > 0);
+        assert!(handle.session.lock().is_some());
         handle
     }
 
-    fn execute(handle: i64, sql: &str) -> i64 {
+    fn execute(handle: &SqliteConnection, sql: &str) -> i64 {
         let sql = string_from_str(sql);
-        let result = unsafe { hew_sqlite_execute(handle, sql) };
+        let result = unsafe { hew_sqlite_execute(handle, sql) }.into_value();
         unsafe { string_release(sql) };
         result
     }
 
-    fn query(handle: i64, sql: &str) -> i64 {
+    fn query(handle: &SqliteConnection, sql: &str) -> i64 {
         let sql = string_from_str(sql);
-        let result = unsafe { hew_sqlite_query(handle, sql) };
+        let result = unsafe { hew_sqlite_query(handle, sql) }.into_value();
         unsafe { string_release(sql) };
         result
     }
@@ -627,20 +686,21 @@ mod tests {
     fn managed_strings_preserve_empty_unicode_and_errors() {
         let _test_guard = CONNECTION_TEST_LOCK.lock().unwrap();
         let handle = open_memory();
-        assert_eq!(execute(handle, ""), 0);
+        assert_eq!(execute(&handle, ""), 0);
         assert_eq!(hew_sqlite_last_error_kind(), ErrorKind::None as i32);
-        let result = query(handle, "SELECT 'Zoë 雪' AS value");
+        let result = query(&handle, "SELECT 'Zoë 雪' AS value");
         assert!(result > 0);
         assert_eq!(
             unsafe { bytes_value(hew_sqlite_result_cell(result, 0, 0)) },
             "Zoë 雪".as_bytes()
         );
         hew_sqlite_result_free(result);
-        execute(handle, "雪");
+        execute(&handle, "雪");
         assert_eq!(hew_sqlite_last_error_kind(), ErrorKind::Query as i32);
         let error = hew_sqlite_last_error();
         assert!(unsafe { string_as_str(error) }.contains('雪'));
         unsafe { string_release(error) };
+        hew_sqlite_disconnect(&handle);
         hew_sqlite_close(handle);
     }
 
@@ -648,15 +708,15 @@ mod tests {
     fn query_preserves_empty_nul_and_null_cells() {
         let _test_guard = CONNECTION_TEST_LOCK.lock().unwrap();
         let handle = open_memory();
-        assert_eq!(execute(handle, "CREATE TABLE t (value TEXT)"), 0);
+        assert_eq!(execute(&handle, "CREATE TABLE t (value TEXT)"), 0);
         assert_eq!(
             execute(
-                handle,
+                &handle,
                 "INSERT INTO t VALUES (''), (char(65, 0, 66)), (NULL)"
             ),
             3
         );
-        let result = query(handle, "SELECT value FROM t ORDER BY rowid");
+        let result = query(&handle, "SELECT value FROM t ORDER BY rowid");
         assert!(result > 0);
         assert_eq!(hew_sqlite_result_rows(result), 3);
         assert_eq!(hew_sqlite_result_cols(result), 1);
@@ -668,6 +728,7 @@ mod tests {
         let retained = hew_sqlite_result_cell(result, 1, 0);
         assert_eq!(hew_sqlite_result_cell_kind(result, 2, 0), 0);
         hew_sqlite_result_free(result);
+        hew_sqlite_disconnect(&handle);
         hew_sqlite_close(handle);
         assert_eq!(hew_sqlite_result_cell_kind(result, 1, 0), -1);
         assert_eq!(hew_sqlite_last_error_kind(), ErrorKind::Closed as i32);
@@ -679,7 +740,7 @@ mod tests {
     fn invalid_sql_sets_typed_query_error() {
         let _test_guard = CONNECTION_TEST_LOCK.lock().unwrap();
         let handle = open_memory();
-        assert_eq!(execute(handle, "NOT SQL"), 0);
+        assert_eq!(execute(&handle, "NOT SQL"), 0);
         assert_eq!(hew_sqlite_last_error_kind(), ErrorKind::Query as i32);
         let message = hew_sqlite_last_error();
         assert!(unsafe { string_as_str(message) }.contains("SQLite execute failed"));
@@ -687,36 +748,52 @@ mod tests {
         let unicode = string_from_str("é🙂");
         assert_eq!(unsafe { string_as_str(unicode) }, "é🙂");
         unsafe { string_release(unicode) };
+        hew_sqlite_disconnect(&handle);
         hew_sqlite_close(handle);
     }
 
     #[test]
-    fn close_and_result_free_are_idempotent_and_observable() {
+    fn disconnect_and_result_free_are_idempotent_and_observable() {
         let _test_guard = CONNECTION_TEST_LOCK.lock().unwrap();
         let before = hew_sqlite_connection_count();
         let handle = open_memory();
         assert_eq!(hew_sqlite_connection_count(), before + 1);
-        let result = query(handle, "SELECT 1 AS value");
+        let result = query(&handle, "SELECT 1 AS value");
         assert_eq!(hew_sqlite_result_rows(result), 1);
         hew_sqlite_result_free(result);
         hew_sqlite_result_free(result);
         assert_eq!(hew_sqlite_result_rows(result), -1);
         assert_eq!(hew_sqlite_last_error_kind(), ErrorKind::Closed as i32);
-        hew_sqlite_close(handle);
-        hew_sqlite_close(handle);
+        hew_sqlite_disconnect(&handle);
+        hew_sqlite_disconnect(&handle);
         assert_eq!(hew_sqlite_connection_count(), before);
-        assert_eq!(execute(handle, "SELECT 1"), 0);
+        assert_eq!(execute(&handle, "SELECT 1"), 0);
         assert_eq!(hew_sqlite_last_error_kind(), ErrorKind::Closed as i32);
+    }
+
+    #[test]
+    fn discarded_snapshots_are_reclaimed_on_reuse_and_disconnect() {
+        let _test_guard = CONNECTION_TEST_LOCK.lock().unwrap();
+        let handle = open_memory();
+        let first = query(&handle, "SELECT 1");
+        let second = query(&handle, "SELECT 2");
+        assert!(first > 0 && second > first);
+        assert_eq!(hew_sqlite_result_rows(first), -1);
+        assert_eq!(hew_sqlite_result_rows(second), 1);
+        hew_sqlite_disconnect(&handle);
+        assert_eq!(hew_sqlite_result_rows(second), -1);
+        hew_sqlite_close(handle);
     }
 
     #[test]
     fn out_of_bounds_cell_sets_invalid_input() {
         let _test_guard = CONNECTION_TEST_LOCK.lock().unwrap();
         let handle = open_memory();
-        let result = query(handle, "SELECT 1");
+        let result = query(&handle, "SELECT 1");
         assert_eq!(hew_sqlite_result_cell_kind(result, 2, 0), -1);
         assert_eq!(hew_sqlite_last_error_kind(), ErrorKind::InvalidInput as i32);
         hew_sqlite_result_free(result);
+        hew_sqlite_disconnect(&handle);
         hew_sqlite_close(handle);
     }
 }

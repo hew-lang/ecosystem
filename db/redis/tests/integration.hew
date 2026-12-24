@@ -43,49 +43,49 @@ fn assert_bytes(actual: bytes, expected: bytes) {
     }
 }
 
-fn assert_i64(result: Result<i64, ActorError<redis.RedisError>>, expected: i64) {
+fn assert_i64<Req>(result: Result<i64, ActorError<redis.RedisError, Req>>, expected: i64) {
     match result {
         .Ok(value) => assert(value == expected),
         .Err(_) => assert(false),
     }
 }
 
-fn assert_done(result: Result<(), ActorError<redis.RedisError>>) {
+fn assert_done<Req>(result: Result<(), ActorError<redis.RedisError, Req>>) {
     match result {
         .Ok(()) => {}
         _ => assert(false),
     }
 }
 
-fn assert_bool(result: Result<bool, ActorError<redis.RedisError>>, expected: bool) {
+fn assert_bool<Req>(result: Result<bool, ActorError<redis.RedisError, Req>>, expected: bool) {
     match result {
         .Ok(value) => assert(value == expected),
         .Err(_) => assert(false),
     }
 }
 
-fn assert_value(result: Result<redis.Lookup, ActorError<redis.RedisError>>, expected: bytes) {
+fn assert_value<Req>(result: Result<redis.Lookup, ActorError<redis.RedisError, Req>>, expected: bytes) {
     match result {
         .Ok(.Value(value)) => assert_bytes(value, expected),
         _ => assert(false),
     }
 }
 
-fn assert_missing(result: Result<redis.Lookup, ActorError<redis.RedisError>>) {
+fn assert_missing<Req>(result: Result<redis.Lookup, ActorError<redis.RedisError, Req>>) {
     match result {
         .Ok(.Missing) => assert(true),
         _ => assert(false),
     }
 }
 
-fn assert_error<T>(result: Result<T, ActorError<redis.RedisError>>) {
+fn assert_error<T, Req>(result: Result<T, ActorError<redis.RedisError, Req>>) {
     match result {
         .Err(.Failed(error)) => assert(!redis.error_message(error).is_empty()),
         _ => assert(false),
     }
 }
 
-fn assert_bytes_result(result: Result<bytes, ActorError<redis.RedisError>>, expected: bytes) {
+fn assert_bytes_result<Req>(result: Result<bytes, ActorError<redis.RedisError, Req>>, expected: bytes) {
     match result {
         .Ok(value) => assert_bytes(value, expected),
         .Err(_) => assert(false),
@@ -327,4 +327,24 @@ fn abandoned_actor_releases_connection_on_stop() {
     assert(unsafe {
         hew_redis_connection_count()
     } == previous_count);
+}
+
+#[test]
+#[real_time]
+fn deadline_waits_for_subscription_and_allows_reuse() {
+    let client = client_actor();
+    let channel = "hew:redis:deadline";
+    assert_i64(client.publish(channel, binary("warm")), 0);
+    let start = instant.now();
+    match client.subscribe_once_with_timeout(channel, 600, 150ms) {
+        .Err(.Failed(.Timeout(message))) => assert(message == "Redis deadline expired"),
+        .Err(.Failed(error)) => panic(redis.error_message(error)),
+        _ => panic("expected the driver timeout"),
+    }
+    let elapsed = instant.now().duration_since(start);
+    println(f"redis deadline {elapsed.nanos()} ns");
+    assert(elapsed >= 550ms);
+    assert_i64(client.publish(channel, binary("after")), 0);
+    stop(client);
+    stopped(client);
 }

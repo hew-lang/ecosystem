@@ -2,20 +2,18 @@
 //!
 //! Text crosses the boundary as managed Hew strings: inbound handles are
 //! borrowed for the call and returned handles are freshly allocated owners.
-//! Native handles are registered, validated before dereference, and released
-//! idempotently so actor cancellation and explicit close cannot leak or double
-//! free them.
+//! A single actor owns the connection. Result keys are monotonic so
+//! cleanup can reclaim discarded replies without aliasing a later result.
 
 #[cfg(test)]
 use hew_cabi::string::string_release;
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use redis::{Commands, ConnectionLike};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::ops::{Deref, DerefMut};
+use std::collections::HashMap;
 use std::slice;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Hew's C-ABI representation for an owned `bytes` value.
@@ -153,9 +151,37 @@ fn command_error(operation: &str, error: &redis::RedisError) {
     );
 }
 
-struct RedisConnection {
+#[derive(Default)]
+pub struct RedisConnection {
+    session: Option<Session>,
+}
+
+struct Session {
     inner: redis::Connection,
     url: String,
+    pending: Option<Pending>,
+}
+
+enum Pending {
+    String(i64),
+    Hash(i64),
+    Set(i64),
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        match *self {
+            Self::String(id) => free_shared(id, &STRING_RESULTS),
+            Self::Hash(id) => free_shared(id, &HASH_RESULTS),
+            Self::Set(id) => free_shared(id, &SET_RESULTS),
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        OPEN.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Debug for RedisConnection {
@@ -168,11 +194,11 @@ impl std::fmt::Debug for RedisConnection {
 
 type SharedRegistry<T> = OnceLock<Mutex<HashMap<i64, Arc<Mutex<T>>>>>;
 
-static CONNECTIONS: SharedRegistry<RedisConnection> = OnceLock::new();
+static OPEN: AtomicI64 = AtomicI64::new(0);
 static PIPELINES: SharedRegistry<Pipeline> = OnceLock::new();
-static STRING_RESULTS: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
-static HASH_RESULTS: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
-static SET_RESULTS: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+static STRING_RESULTS: SharedRegistry<StringResult> = OnceLock::new();
+static HASH_RESULTS: SharedRegistry<HashResult> = OnceLock::new();
+static SET_RESULTS: SharedRegistry<SetResult> = OnceLock::new();
 static NEXT_SHARED_HANDLE: AtomicI64 = AtomicI64::new(1);
 
 fn shared_registry<T>(
@@ -221,91 +247,37 @@ fn free_shared<T>(handle: i64, cell: &'static SharedRegistry<T>) {
     }
 }
 
-fn registry(cell: &'static OnceLock<Mutex<HashSet<i64>>>) -> &'static Mutex<HashSet<i64>> {
-    cell.get_or_init(|| Mutex::new(HashSet::new()))
+#[derive(Debug)]
+#[repr(C)]
+pub struct NativeReply {
+    kind: i32,
+    message: *mut HewString,
+    value: i64,
+    data: BytesTriple,
 }
 
-fn register<T>(value: T, cell: &'static OnceLock<Mutex<HashSet<i64>>>) -> i64 {
-    let handle = Box::into_raw(Box::new(value)) as i64;
-    if let Ok(mut handles) = registry(cell).lock() {
-        handles.insert(handle);
-        handle
-    } else {
-        // SAFETY: `handle` came directly from `Box::into_raw` above and was
-        // not inserted into the registry, so this is its sole reclamation.
-        unsafe { drop(Box::from_raw(handle as *mut T)) };
-        set_error(
-            ErrorKind::Connection,
-            "Redis handle registry is unavailable",
-        );
-        0
+fn reply(value: i64) -> NativeReply {
+    NativeReply {
+        kind: hew_redis_last_error_kind(),
+        message: hew_redis_last_error(),
+        value,
+        data: empty_bytes(),
     }
 }
 
-struct RegisteredMut<'a, T> {
-    _registry: MutexGuard<'a, HashSet<i64>>,
-    ptr: *mut T,
-}
-
-impl<T> Deref for RegisteredMut<'_, T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        // SAFETY: registration owns the allocation and `_registry` prevents
-        // concurrent removal for the lifetime of this guard.
-        unsafe { &*self.ptr }
-    }
-}
-
-impl<T> DerefMut for RegisteredMut<'_, T> {
-    fn deref_mut(&mut self) -> &mut T {
-        // SAFETY: the exclusive registry guard serializes all access to this
-        // registered allocation, so no other mutable reference can coexist.
-        unsafe { &mut *self.ptr }
-    }
-}
-
-fn registered_mut<T>(
-    handle: i64,
-    cell: &'static OnceLock<Mutex<HashSet<i64>>>,
-    what: &str,
-) -> Option<RegisteredMut<'static, T>> {
-    let handles = registry(cell).lock().ok()?;
-    if handle == 0 || !handles.contains(&handle) {
-        set_error(ErrorKind::Closed, format!("{what} is closed"));
-        return None;
-    }
-    Some(RegisteredMut {
-        _registry: handles,
-        ptr: handle as *mut T,
-    })
-}
-
-fn free_registered<T>(handle: i64, cell: &'static OnceLock<Mutex<HashSet<i64>>>) {
-    if handle == 0 {
-        return;
-    }
-    let removed = registry(cell)
-        .lock()
-        .ok()
-        .is_some_and(|mut handles| handles.remove(&handle));
-    if removed {
-        // SAFETY: successful removal proves this registered handle owns one
-        // live `Box<T>` and prevents any concurrent guard from existing.
-        unsafe { drop(Box::from_raw(handle as *mut T)) };
-    }
-}
-
-fn connection(handle: i64) -> Option<Arc<Mutex<RedisConnection>>> {
-    registered_shared(handle, &CONNECTIONS, "Redis connection")
+#[unsafe(no_mangle)]
+pub extern "C" fn hew_redis_connect() -> Box<RedisConnection> {
+    Box::default()
 }
 
 /// # Safety
-/// Each string argument must be null (the empty string) or a live managed
-/// Hew string handle, and each bytes argument must name a valid Hew bytes
-/// triple. Handle arguments must originate from this module.
+/// The URL is a managed Hew string borrowed for this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_connect(url: *const HewString) -> i64 {
-    // SAFETY: the URL is a managed handle borrowed for this call.
+pub unsafe extern "C" fn hew_redis_open(
+    conn: &mut RedisConnection,
+    url: *const HewString,
+) -> NativeReply {
+    // SAFETY: the caller keeps the managed string live.
     let url = unsafe { string_as_str(url) };
     let client = match redis::Client::open(url) {
         Ok(client) => client,
@@ -314,46 +286,50 @@ pub unsafe extern "C" fn hew_redis_connect(url: *const HewString) -> i64 {
                 ErrorKind::InvalidInput,
                 format!("invalid Redis URL: {error}"),
             );
-            return 0;
+            return reply(0);
         }
     };
     match client.get_connection() {
         Ok(inner) => {
             clear_error();
-            register_shared(
-                RedisConnection {
-                    inner,
-                    url: url.to_owned(),
-                },
-                &CONNECTIONS,
-            )
+            OPEN.fetch_add(1, Ordering::Relaxed);
+            conn.session = Some(Session {
+                inner,
+                url: url.to_owned(),
+                pending: None,
+            });
         }
-        Err(error) => {
-            set_error(
-                ErrorKind::Connection,
-                format!("Redis connection failed: {error}"),
-            );
-            0
-        }
+        Err(error) => set_error(
+            ErrorKind::Connection,
+            format!("Redis connection failed: {error}"),
+        ),
     }
+    reply(0)
 }
 
-/// # Safety
-/// Each string argument must be null (the empty string) or a live managed
-/// Hew string handle, and each bytes argument must name a valid Hew bytes
-/// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_close(handle: i64) {
-    free_shared(handle, &CONNECTIONS);
+pub extern "C" fn hew_redis_disconnect(conn: &mut RedisConnection) -> i32 {
+    conn.session.take();
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hew_redis_close(conn: Box<RedisConnection>) {
+    drop(conn);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hew_redis_connection_count() -> i64 {
-    shared_registry(&CONNECTIONS)
-        .lock()
-        .ok()
-        .and_then(|connections| i64::try_from(connections.len()).ok())
-        .unwrap_or(-1)
+    OPEN.load(Ordering::Relaxed)
+}
+
+fn run(conn: &mut RedisConnection, command: impl FnOnce(&mut Session) -> i64) -> NativeReply {
+    let Some(session) = conn.session.as_mut() else {
+        set_error(ErrorKind::Closed, "Redis connection is closed");
+        return reply(-1);
+    };
+    session.pending = None;
+    reply(command(session))
 }
 
 macro_rules! binary_arg {
@@ -364,18 +340,6 @@ macro_rules! binary_arg {
             Some(value) => value,
             None => return -1,
         }
-    };
-}
-
-macro_rules! lock_connection {
-    ($handle:expr, $shared:ident, $guard:ident, $error:expr) => {
-        let Some($shared) = connection($handle) else {
-            return $error;
-        };
-        let Ok(mut $guard) = $shared.lock() else {
-            set_error(ErrorKind::Connection, "Redis connection is unavailable");
-            return $error;
-        };
     };
 }
 
@@ -397,21 +361,26 @@ fn int_reply(result: redis::RedisResult<i64>, operation: &str) -> i64 {
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_set(c: i64, k: *const HewString, v: *const BytesTriple) -> i64 {
-    lock_connection!(c, shared_c, c, -1);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    let v = binary_arg!(v, "value");
-    match c.inner.req_command(redis::cmd("SET").arg(k).arg(v)) {
-        Ok(_) => {
-            clear_error();
-            0
+pub unsafe extern "C" fn hew_redis_set(
+    c: &mut RedisConnection,
+    k: *const HewString,
+    v: *const BytesTriple,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        let v = binary_arg!(v, "value");
+        match c.inner.req_command(redis::cmd("SET").arg(k).arg(v)) {
+            Ok(_) => {
+                clear_error();
+                0
+            }
+            Err(error) => {
+                command_error("SET", &error);
+                -1
+            }
         }
-        Err(error) => {
-            command_error("SET", &error);
-            -1
-        }
-    }
+    })
 }
 
 #[derive(Debug)]
@@ -444,7 +413,7 @@ fn string_reply(result: redis::RedisResult<Option<Vec<u8>>>, operation: &str) ->
             }
         }
     };
-    register(reply, &STRING_RESULTS)
+    register_shared(reply, &STRING_RESULTS)
 }
 
 /// # Safety
@@ -452,22 +421,17 @@ fn string_reply(result: redis::RedisResult<Option<Vec<u8>>>, operation: &str) ->
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_get(c: i64, k: *const HewString) -> i64 {
-    lock_connection!(
-        c,
-        shared_c,
-        c,
-        register(
-            StringResult {
-                status: -1,
-                value: None,
-            },
-            &STRING_RESULTS,
-        )
-    );
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    string_reply(c.inner.get(k), "GET")
+pub unsafe extern "C" fn hew_redis_get(
+    c: &mut RedisConnection,
+    k: *const HewString,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        let key = string_reply(c.inner.get(k), "GET");
+        c.pending = Some(Pending::String(key));
+        key
+    })
 }
 
 /// # Safety
@@ -475,11 +439,15 @@ pub unsafe extern "C" fn hew_redis_get(c: i64, k: *const HewString) -> i64 {
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_del(c: i64, k: *const HewString) -> i64 {
-    lock_connection!(c, shared_c, c, -1);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    int_reply(c.inner.del(k), "DEL")
+pub unsafe extern "C" fn hew_redis_del(
+    c: &mut RedisConnection,
+    k: *const HewString,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        int_reply(c.inner.del(k), "DEL")
+    })
 }
 
 /// # Safety
@@ -488,32 +456,33 @@ pub unsafe extern "C" fn hew_redis_del(c: i64, k: *const HewString) -> i64 {
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_set_ex(
-    c: i64,
+    c: &mut RedisConnection,
     k: *const HewString,
     v: *const BytesTriple,
     ttl: i64,
-) -> i64 {
-    lock_connection!(c, shared_c, c, -1);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    let v = binary_arg!(v, "value");
-    if ttl <= 0 {
-        set_error(ErrorKind::InvalidInput, "TTL must be positive");
-        return -1;
-    }
-    match c
-        .inner
-        .req_command(redis::cmd("SETEX").arg(k).arg(ttl).arg(v))
-    {
-        Ok(_) => {
-            clear_error();
-            0
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        let v = binary_arg!(v, "value");
+        if ttl <= 0 {
+            set_error(ErrorKind::InvalidInput, "TTL must be positive");
+            return -1;
         }
-        Err(e) => {
-            command_error("SETEX", &e);
-            -1
+        match c
+            .inner
+            .req_command(redis::cmd("SETEX").arg(k).arg(ttl).arg(v))
+        {
+            Ok(_) => {
+                clear_error();
+                0
+            }
+            Err(e) => {
+                command_error("SETEX", &e);
+                -1
+            }
         }
-    }
+    })
 }
 
 /// # Safety
@@ -521,18 +490,23 @@ pub unsafe extern "C" fn hew_redis_set_ex(
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_expire(c: i64, k: *const HewString, ttl: i64) -> i64 {
-    lock_connection!(c, shared_c, c, -1);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    if ttl <= 0 {
-        set_error(ErrorKind::InvalidInput, "TTL must be positive");
-        return -1;
-    }
-    int_reply(
-        redis::cmd("EXPIRE").arg(k).arg(ttl).query(&mut c.inner),
-        "EXPIRE",
-    )
+pub unsafe extern "C" fn hew_redis_expire(
+    c: &mut RedisConnection,
+    k: *const HewString,
+    ttl: i64,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        if ttl <= 0 {
+            set_error(ErrorKind::InvalidInput, "TTL must be positive");
+            return -1;
+        }
+        int_reply(
+            redis::cmd("EXPIRE").arg(k).arg(ttl).query(&mut c.inner),
+            "EXPIRE",
+        )
+    })
 }
 
 /// # Safety
@@ -540,20 +514,24 @@ pub unsafe extern "C" fn hew_redis_expire(c: i64, k: *const HewString, ttl: i64)
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_ttl(c: i64, k: *const HewString) -> i64 {
-    lock_connection!(c, shared_c, c, -3);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    match redis::cmd("TTL").arg(k).query(&mut c.inner) {
-        Ok(v) => {
-            clear_error();
-            v
+pub unsafe extern "C" fn hew_redis_ttl(
+    c: &mut RedisConnection,
+    k: *const HewString,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        match redis::cmd("TTL").arg(k).query(&mut c.inner) {
+            Ok(v) => {
+                clear_error();
+                v
+            }
+            Err(e) => {
+                command_error("TTL", &e);
+                -3
+            }
         }
-        Err(e) => {
-            command_error("TTL", &e);
-            -3
-        }
-    }
+    })
 }
 
 /// # Safety
@@ -561,20 +539,24 @@ pub unsafe extern "C" fn hew_redis_ttl(c: i64, k: *const HewString) -> i64 {
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_incr(c: i64, k: *const HewString) -> i64 {
-    lock_connection!(c, shared_c, c, 0);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    match c.inner.incr(k, 1) {
-        Ok(v) => {
-            clear_error();
-            v
+pub unsafe extern "C" fn hew_redis_incr(
+    c: &mut RedisConnection,
+    k: *const HewString,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        match c.inner.incr(k, 1) {
+            Ok(v) => {
+                clear_error();
+                v
+            }
+            Err(e) => {
+                command_error("INCR", &e);
+                0
+            }
         }
-        Err(e) => {
-            command_error("INCR", &e);
-            0
-        }
-    }
+    })
 }
 
 /// # Safety
@@ -583,15 +565,16 @@ pub unsafe extern "C" fn hew_redis_incr(c: i64, k: *const HewString) -> i64 {
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_lpush(
-    c: i64,
+    c: &mut RedisConnection,
     k: *const HewString,
     v: *const BytesTriple,
-) -> i64 {
-    lock_connection!(c, shared_c, c, -1);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    let v = binary_arg!(v, "value");
-    int_reply(c.inner.lpush(k, v), "LPUSH")
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        let v = binary_arg!(v, "value");
+        int_reply(c.inner.lpush(k, v), "LPUSH")
+    })
 }
 
 /// # Safety
@@ -599,22 +582,17 @@ pub unsafe extern "C" fn hew_redis_lpush(
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_rpop(c: i64, k: *const HewString) -> i64 {
-    lock_connection!(
-        c,
-        shared_c,
-        c,
-        register(
-            StringResult {
-                status: -1,
-                value: None,
-            },
-            &STRING_RESULTS,
-        )
-    );
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    string_reply(c.inner.rpop(k, None), "RPOP")
+pub unsafe extern "C" fn hew_redis_rpop(
+    c: &mut RedisConnection,
+    k: *const HewString,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        let key = string_reply(c.inner.rpop(k, None), "RPOP");
+        c.pending = Some(Pending::String(key));
+        key
+    })
 }
 
 /// # Safety
@@ -623,46 +601,22 @@ pub unsafe extern "C" fn hew_redis_rpop(c: i64, k: *const HewString) -> i64 {
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_hset(
-    c: i64,
+    c: &mut RedisConnection,
     k: *const HewString,
     f: *const HewString,
     v: *const BytesTriple,
-) -> i64 {
-    lock_connection!(c, shared_c, c, -1);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    // SAFETY: the field is a managed handle borrowed for this call.
-    let f = unsafe { string_as_str(f) };
-    let v = binary_arg!(v, "value");
-    int_reply(
-        redis::cmd("HSET").arg(k).arg(f).arg(v).query(&mut c.inner),
-        "HSET",
-    )
-}
-
-/// # Safety
-/// Each string argument must be null (the empty string) or a live managed
-/// Hew string handle, and each bytes argument must name a valid Hew bytes
-/// triple. Handle arguments must originate from this module.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_hget(c: i64, k: *const HewString, f: *const HewString) -> i64 {
-    lock_connection!(
-        c,
-        shared_c,
-        c,
-        register(
-            StringResult {
-                status: -1,
-                value: None,
-            },
-            &STRING_RESULTS,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        // SAFETY: the field is a managed handle borrowed for this call.
+        let f = unsafe { string_as_str(f) };
+        let v = binary_arg!(v, "value");
+        int_reply(
+            redis::cmd("HSET").arg(k).arg(f).arg(v).query(&mut c.inner),
+            "HSET",
         )
-    );
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    // SAFETY: the field is a managed handle borrowed for this call.
-    let f = unsafe { string_as_str(f) };
-    string_reply(redis::cmd("HGET").arg(k).arg(f).query(&mut c.inner), "HGET")
+    })
 }
 
 /// # Safety
@@ -670,13 +624,39 @@ pub unsafe extern "C" fn hew_redis_hget(c: i64, k: *const HewString, f: *const H
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_hdel(c: i64, k: *const HewString, f: *const HewString) -> i64 {
-    lock_connection!(c, shared_c, c, -1);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    // SAFETY: the field is a managed handle borrowed for this call.
-    let f = unsafe { string_as_str(f) };
-    int_reply(redis::cmd("HDEL").arg(k).arg(f).query(&mut c.inner), "HDEL")
+pub unsafe extern "C" fn hew_redis_hget(
+    c: &mut RedisConnection,
+    k: *const HewString,
+    f: *const HewString,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        // SAFETY: the field is a managed handle borrowed for this call.
+        let f = unsafe { string_as_str(f) };
+        let key = string_reply(redis::cmd("HGET").arg(k).arg(f).query(&mut c.inner), "HGET");
+        c.pending = Some(Pending::String(key));
+        key
+    })
+}
+
+/// # Safety
+/// Each string argument must be null (the empty string) or a live managed
+/// Hew string handle, and each bytes argument must name a valid Hew bytes
+/// triple. Handle arguments must originate from this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hew_redis_hdel(
+    c: &mut RedisConnection,
+    k: *const HewString,
+    f: *const HewString,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        // SAFETY: the field is a managed handle borrowed for this call.
+        let f = unsafe { string_as_str(f) };
+        int_reply(redis::cmd("HDEL").arg(k).arg(f).query(&mut c.inner), "HDEL")
+    })
 }
 
 #[derive(Debug)]
@@ -689,23 +669,29 @@ struct HashResult {
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_hgetall(c: i64, k: *const HewString) -> i64 {
-    lock_connection!(c, shared_c, c, 0);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    match redis::cmd("HGETALL")
-        .arg(k)
-        .query::<Vec<(String, Vec<u8>)>>(&mut c.inner)
-    {
-        Ok(entries) => {
-            clear_error();
-            register(HashResult { entries }, &HASH_RESULTS)
+pub unsafe extern "C" fn hew_redis_hgetall(
+    c: &mut RedisConnection,
+    k: *const HewString,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        match redis::cmd("HGETALL")
+            .arg(k)
+            .query::<Vec<(String, Vec<u8>)>>(&mut c.inner)
+        {
+            Ok(entries) => {
+                clear_error();
+                let key = register_shared(HashResult { entries }, &HASH_RESULTS);
+                c.pending = Some(Pending::Hash(key));
+                key
+            }
+            Err(e) => {
+                command_error("HGETALL", &e);
+                0
+            }
         }
-        Err(e) => {
-            command_error("HGETALL", &e);
-            0
-        }
-    }
+    })
 }
 
 /// # Safety
@@ -714,8 +700,15 @@ pub unsafe extern "C" fn hew_redis_hgetall(c: i64, k: *const HewString) -> i64 {
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_hgetall_count(h: i64) -> i64 {
-    registered_mut::<HashResult>(h, &HASH_RESULTS, "hash result").map_or(-1, |result| {
-        i64::try_from(result.entries.len()).unwrap_or(-1)
+    registered_shared::<HashResult>(h, &HASH_RESULTS, "hash result").map_or(-1, |result| {
+        i64::try_from(
+            result
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entries
+                .len(),
+        )
+        .unwrap_or(-1)
     })
 }
 /// # Safety
@@ -724,9 +717,12 @@ pub unsafe extern "C" fn hew_redis_hgetall_count(h: i64) -> i64 {
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_hgetall_key(h: i64, i: i64) -> *mut HewString {
-    let Some(result) = registered_mut::<HashResult>(h, &HASH_RESULTS, "hash result") else {
+    let Some(result) = registered_shared::<HashResult>(h, &HASH_RESULTS, "hash result") else {
         return std::ptr::null_mut();
     };
+    let result = result
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     usize::try_from(i)
         .ok()
         .and_then(|index| result.entries.get(index))
@@ -738,9 +734,12 @@ pub unsafe extern "C" fn hew_redis_hgetall_key(h: i64, i: i64) -> *mut HewString
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_hgetall_value(h: i64, i: i64) -> BytesTriple {
-    let Some(result) = registered_mut::<HashResult>(h, &HASH_RESULTS, "hash result") else {
+    let Some(result) = registered_shared::<HashResult>(h, &HASH_RESULTS, "hash result") else {
         return empty_bytes();
     };
+    let result = result
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     usize::try_from(i)
         .ok()
         .and_then(|index| result.entries.get(index))
@@ -752,7 +751,7 @@ pub unsafe extern "C" fn hew_redis_hgetall_value(h: i64, i: i64) -> BytesTriple 
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_hgetall_free(h: i64) {
-    free_registered::<HashResult>(h, &HASH_RESULTS);
+    free_shared::<HashResult>(h, &HASH_RESULTS);
 }
 
 /// # Safety
@@ -760,24 +759,34 @@ pub unsafe extern "C" fn hew_redis_hgetall_free(h: i64) {
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_sadd(c: i64, k: *const HewString, m: *const BytesTriple) -> i64 {
-    lock_connection!(c, shared_c, c, -1);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    let m = binary_arg!(m, "member");
-    int_reply(redis::cmd("SADD").arg(k).arg(m).query(&mut c.inner), "SADD")
+pub unsafe extern "C" fn hew_redis_sadd(
+    c: &mut RedisConnection,
+    k: *const HewString,
+    m: *const BytesTriple,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        let m = binary_arg!(m, "member");
+        int_reply(redis::cmd("SADD").arg(k).arg(m).query(&mut c.inner), "SADD")
+    })
 }
 /// # Safety
 /// Each string argument must be null (the empty string) or a live managed
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_srem(c: i64, k: *const HewString, m: *const BytesTriple) -> i64 {
-    lock_connection!(c, shared_c, c, -1);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    let m = binary_arg!(m, "member");
-    int_reply(redis::cmd("SREM").arg(k).arg(m).query(&mut c.inner), "SREM")
+pub unsafe extern "C" fn hew_redis_srem(
+    c: &mut RedisConnection,
+    k: *const HewString,
+    m: *const BytesTriple,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        let m = binary_arg!(m, "member");
+        int_reply(redis::cmd("SREM").arg(k).arg(m).query(&mut c.inner), "SREM")
+    })
 }
 /// # Safety
 /// Each string argument must be null (the empty string) or a live managed
@@ -785,18 +794,19 @@ pub unsafe extern "C" fn hew_redis_srem(c: i64, k: *const HewString, m: *const B
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_sismember(
-    c: i64,
+    c: &mut RedisConnection,
     k: *const HewString,
     m: *const BytesTriple,
-) -> i64 {
-    lock_connection!(c, shared_c, c, -1);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    let m = binary_arg!(m, "member");
-    int_reply(
-        redis::cmd("SISMEMBER").arg(k).arg(m).query(&mut c.inner),
-        "SISMEMBER",
-    )
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        let m = binary_arg!(m, "member");
+        int_reply(
+            redis::cmd("SISMEMBER").arg(k).arg(m).query(&mut c.inner),
+            "SISMEMBER",
+        )
+    })
 }
 
 #[derive(Debug)]
@@ -808,20 +818,26 @@ struct SetResult {
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_smembers(c: i64, k: *const HewString) -> i64 {
-    lock_connection!(c, shared_c, c, 0);
-    // SAFETY: the key is a managed handle borrowed for this call.
-    let k = unsafe { string_as_str(k) };
-    match redis::cmd("SMEMBERS").arg(k).query(&mut c.inner) {
-        Ok(members) => {
-            clear_error();
-            register(SetResult { members }, &SET_RESULTS)
+pub unsafe extern "C" fn hew_redis_smembers(
+    c: &mut RedisConnection,
+    k: *const HewString,
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the key is a managed handle borrowed for this call.
+        let k = unsafe { string_as_str(k) };
+        match redis::cmd("SMEMBERS").arg(k).query(&mut c.inner) {
+            Ok(members) => {
+                clear_error();
+                let key = register_shared(SetResult { members }, &SET_RESULTS);
+                c.pending = Some(Pending::Set(key));
+                key
+            }
+            Err(e) => {
+                command_error("SMEMBERS", &e);
+                0
+            }
         }
-        Err(e) => {
-            command_error("SMEMBERS", &e);
-            0
-        }
-    }
+    })
 }
 /// # Safety
 /// Each string argument must be null (the empty string) or a live managed
@@ -829,8 +845,15 @@ pub unsafe extern "C" fn hew_redis_smembers(c: i64, k: *const HewString) -> i64 
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_smembers_count(h: i64) -> i64 {
-    registered_mut::<SetResult>(h, &SET_RESULTS, "set result").map_or(-1, |result| {
-        i64::try_from(result.members.len()).unwrap_or(-1)
+    registered_shared::<SetResult>(h, &SET_RESULTS, "set result").map_or(-1, |result| {
+        i64::try_from(
+            result
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .members
+                .len(),
+        )
+        .unwrap_or(-1)
     })
 }
 /// # Safety
@@ -839,9 +862,12 @@ pub unsafe extern "C" fn hew_redis_smembers_count(h: i64) -> i64 {
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_smembers_get(h: i64, i: i64) -> BytesTriple {
-    let Some(result) = registered_mut::<SetResult>(h, &SET_RESULTS, "set result") else {
+    let Some(result) = registered_shared::<SetResult>(h, &SET_RESULTS, "set result") else {
         return empty_bytes();
     };
+    let result = result
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     usize::try_from(i)
         .ok()
         .and_then(|index| result.members.get(index))
@@ -853,7 +879,7 @@ pub unsafe extern "C" fn hew_redis_smembers_get(h: i64, i: i64) -> BytesTriple {
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_smembers_free(h: i64) {
-    free_registered::<SetResult>(h, &SET_RESULTS);
+    free_shared::<SetResult>(h, &SET_RESULTS);
 }
 
 /// # Safety
@@ -862,46 +888,35 @@ pub unsafe extern "C" fn hew_redis_smembers_free(h: i64) {
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_publish(
-    c: i64,
+    c: &mut RedisConnection,
     ch: *const HewString,
     m: *const BytesTriple,
-) -> i64 {
-    lock_connection!(c, shared_c, c, -1);
-    // SAFETY: the channel is a managed handle borrowed for this call.
-    let ch = unsafe { string_as_str(ch) };
-    let m = binary_arg!(m, "message");
-    int_reply(c.inner.publish(ch, m), "PUBLISH")
+) -> NativeReply {
+    run(c, |c| {
+        // SAFETY: the channel is a managed handle borrowed for this call.
+        let ch = unsafe { string_as_str(ch) };
+        let m = binary_arg!(m, "message");
+        int_reply(c.inner.publish(ch, m), "PUBLISH")
+    })
 }
 
-/// A complete, owned reply that Hew can drop even if the caller cancelled
-/// while the blocking pool was waiting for Redis.
-#[repr(C)]
-#[derive(Debug)]
-pub struct SubscriptionReply {
-    kind: i32,
-    message: *mut HewString,
-    value: BytesTriple,
-}
-
-fn subscribe_once(handle: i64, channel: &str, timeout_ms: i64) -> Result<Vec<u8>, ErrorState> {
+fn subscribe_once(
+    conn: &mut RedisConnection,
+    channel: &str,
+    timeout_ms: i64,
+) -> Result<Vec<u8>, ErrorState> {
     if timeout_ms <= 0 {
         return Err(ErrorState {
             kind: ErrorKind::InvalidInput,
             message: "timeout must be positive".to_owned(),
         });
     }
-    let connection = connection(handle).ok_or_else(|| ErrorState {
+    let session = conn.session.as_mut().ok_or_else(|| ErrorState {
         kind: ErrorKind::Closed,
         message: "Redis connection is closed".to_owned(),
     })?;
-    let url = connection
-        .lock()
-        .map_err(|_| ErrorState {
-            kind: ErrorKind::Connection,
-            message: "Redis connection is unavailable".to_owned(),
-        })?
-        .url
-        .clone();
+    session.pending = None;
+    let url = &session.url;
     let failure = |error: redis::RedisError| {
         if error.is_timeout() {
             ErrorState {
@@ -935,22 +950,24 @@ fn subscribe_once(handle: i64, channel: &str, timeout_ms: i64) -> Result<Vec<u8>
 /// The connection handle must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_subscription_reply(
-    connection: i64,
+    connection: &mut RedisConnection,
     channel: *const HewString,
     timeout_ms: i64,
-) -> SubscriptionReply {
+) -> NativeReply {
     // SAFETY: the channel is borrowed for the duration of this call.
     let channel = unsafe { string_as_str(channel) };
     match subscribe_once(connection, channel, timeout_ms) {
-        Ok(payload) => SubscriptionReply {
+        Ok(payload) => NativeReply {
+            value: 0,
             kind: ErrorKind::None as i32,
             message: std::ptr::null_mut(),
-            value: owned_bytes(&payload),
+            data: owned_bytes(&payload),
         },
-        Err(error) => SubscriptionReply {
+        Err(error) => NativeReply {
+            value: 0,
             kind: error.kind as i32,
             message: string_from_str(&error.message),
-            value: empty_bytes(),
+            data: empty_bytes(),
         },
     }
 }
@@ -961,7 +978,11 @@ pub unsafe extern "C" fn hew_redis_subscription_reply(
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_string_status(h: i64) -> i32 {
-    registered_mut::<StringResult>(h, &STRING_RESULTS, "string result").map_or(-1, |r| r.status)
+    registered_shared::<StringResult>(h, &STRING_RESULTS, "string result").map_or(-1, |r| {
+        r.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status
+    })
 }
 /// # Safety
 /// Each string argument must be null (the empty string) or a live managed
@@ -969,9 +990,13 @@ pub unsafe extern "C" fn hew_redis_string_status(h: i64) -> i32 {
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_string_value(h: i64) -> BytesTriple {
-    let Some(result) = registered_mut::<StringResult>(h, &STRING_RESULTS, "string result") else {
+    let Some(result) = registered_shared::<StringResult>(h, &STRING_RESULTS, "string result")
+    else {
         return empty_bytes();
     };
+    let result = result
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     result
         .value
         .as_ref()
@@ -983,7 +1008,7 @@ pub unsafe extern "C" fn hew_redis_string_value(h: i64) -> BytesTriple {
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_redis_string_free(h: i64) {
-    free_registered::<StringResult>(h, &STRING_RESULTS);
+    free_shared::<StringResult>(h, &STRING_RESULTS);
 }
 
 #[derive(Debug)]
@@ -1099,31 +1124,47 @@ pub unsafe extern "C" fn hew_redis_pipeline_add3(
 /// Hew string handle, and each bytes argument must name a valid Hew bytes
 /// triple. Handle arguments must originate from this module.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_redis_pipeline_exec(c: i64, p: i64) -> i64 {
-    let Some(c) = connection(c) else {
-        return -1;
-    };
+pub unsafe extern "C" fn hew_redis_pipeline_pack(p: i64) -> BytesTriple {
     let Some(p) = registered_shared(p, &PIPELINES, "Redis pipeline") else {
-        return -1;
+        return empty_bytes();
     };
-    let Ok(mut c) = c.lock() else {
-        set_error(ErrorKind::Connection, "Redis connection is unavailable");
-        return -1;
-    };
-    let Ok(p) = p.lock() else {
-        set_error(ErrorKind::Connection, "Redis pipeline is unavailable");
-        return -1;
-    };
-    match p.inner.query::<redis::Value>(&mut c.inner) {
-        Ok(_) => {
+    let packed = p
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .inner
+        .get_packed_pipeline();
+    owned_bytes(&packed)
+}
+
+/// # Safety
+/// The packed bytes must contain exactly the given number of commands.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hew_redis_pipeline_exec(
+    c: &mut RedisConnection,
+    packed: *const BytesTriple,
+    count: i64,
+) -> NativeReply {
+    run(c, |session| {
+        let packed = binary_arg!(packed, "pipeline");
+        let Ok(count) = usize::try_from(count) else {
+            set_error(ErrorKind::InvalidInput, "invalid pipeline count");
+            return -1;
+        };
+        if count == 0 {
             clear_error();
-            0
+            return 0;
         }
-        Err(e) => {
-            command_error("pipeline", &e);
-            -1
+        if packed.is_empty() {
+            set_error(ErrorKind::InvalidInput, "missing pipeline commands");
+            return -1;
         }
-    }
+        let result = session
+            .inner
+            .req_packed_commands(packed, 0, count)
+            .and_then(|values| redis::Value::Array(values).extract_error())
+            .map(|_| 0);
+        int_reply(result, "pipeline")
+    })
 }
 /// # Safety
 /// Each string argument must be null (the empty string) or a live managed
@@ -1165,10 +1206,12 @@ mod tests {
     fn invalid_url_reports_typed_error() {
         let url = string_from_str("not-a-redis-url");
         // SAFETY: `url` is a live managed string borrowed for this call.
-        let handle = unsafe { hew_redis_connect(url) };
+        let result = unsafe { hew_redis_open(&mut hew_redis_connect(), url) };
         // SAFETY: this is the unique release of the managed allocation.
         unsafe { string_release(url) };
-        assert_eq!(handle, 0);
+        assert_eq!(result.kind, ErrorKind::InvalidInput as i32);
+        // SAFETY: the test owns this reply.
+        unsafe { string_release(result.message) };
         assert_eq!(hew_redis_last_error_kind(), ErrorKind::InvalidInput as i32);
     }
 
@@ -1196,10 +1239,12 @@ mod tests {
     #[test]
     fn subscription_failure_owns_its_diagnostic() {
         // SAFETY: null denotes the empty channel. A closed handle is rejected.
-        let reply = unsafe { hew_redis_subscription_reply(0, std::ptr::null(), 100) };
+        let reply = unsafe {
+            hew_redis_subscription_reply(&mut hew_redis_connect(), std::ptr::null(), 100)
+        };
         clear_error();
         assert_eq!(reply.kind, ErrorKind::Closed as i32);
-        assert_eq!(reply.value.len, 0);
+        assert_eq!(reply.data.len, 0);
         assert_eq!(
             // SAFETY: the reply owns this string until the release below.
             unsafe { string_as_str(reply.message) },
@@ -1226,15 +1271,12 @@ mod tests {
     }
 
     #[test]
-    fn closed_handle_fails_without_dereference() {
-        let key = string_from_str("key");
-        // SAFETY: `key` is a live managed string. The invalid handle is an
-        // intentional registry-validation regression case.
-        let result = unsafe { hew_redis_del(12345, key) };
-        // SAFETY: this is the unique release of the managed allocation.
-        unsafe { string_release(key) };
-        assert_eq!(result, -1);
-        assert_eq!(hew_redis_last_error_kind(), ErrorKind::Closed as i32);
+    fn unopened_connection_fails_with_a_typed_error() {
+        // SAFETY: null is the empty key and the connection is freshly allocated.
+        let result = unsafe { hew_redis_del(&mut hew_redis_connect(), std::ptr::null()) };
+        assert_eq!(result.kind, ErrorKind::Closed as i32);
+        // SAFETY: the test owns this reply.
+        unsafe { string_release(result.message) };
     }
 
     #[test]

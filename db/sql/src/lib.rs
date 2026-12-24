@@ -67,9 +67,117 @@ fn decode_param(value: Value) -> Result<Param, &'static str> {
     }
 }
 
+/// Keep the driver session separate from its concurrently usable interrupt.
+#[derive(Debug)]
+pub struct SessionSlot<T: Send + 'static>(std::sync::Mutex<Option<T>>);
+
+impl<T: Send + 'static> Default for SessionSlot<T> {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+}
+
+impl<T: Send + 'static> SessionSlot<T> {
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, Option<T>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl<T: Send + 'static> Drop for SessionSlot<T> {
+    fn drop(&mut self) {
+        // Normal stop already disconnected on the blocking pool. Forced
+        // termination skips that hook and resource close cannot suspend.
+        // Transfer only the remaining session, never the Hew resource.
+        if let Some(session) = self.lock().take() {
+            let _ = std::thread::Builder::new().spawn(move || drop(session));
+        }
+    }
+}
+
+/// The hook starts a side request without blocking on the network. The pool
+/// job joins it before returning the session to its actor.
+#[derive(Default, Debug)]
+pub struct Cancellation(std::sync::Mutex<QueryState>);
+
+#[derive(Default, Debug)]
+enum QueryState {
+    #[default]
+    Idle,
+    Running,
+    Cancelling(std::thread::JoinHandle<()>),
+}
+
+impl Cancellation {
+    fn state(&self) -> std::sync::MutexGuard<'_, QueryState> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Run one statement on the exclusively borrowed session.
+    pub fn run<T>(&self, operation: impl FnOnce() -> T) -> T {
+        *self.state() = QueryState::Running;
+        let value = operation();
+        let state = std::mem::take(&mut *self.state());
+        if let QueryState::Cancelling(worker) = state {
+            let _ = worker.join();
+        }
+        value
+    }
+
+    /// Ignore requests that race the end of a statement or a previous hook.
+    pub fn request(&self, cancel: impl FnOnce() + Send + 'static) {
+        let mut state = self.state();
+        if matches!(*state, QueryState::Running) {
+            if let Ok(worker) = std::thread::Builder::new().spawn(cancel) {
+                *state = QueryState::Cancelling(worker);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forced_close_runs_the_driver_destructor_off_the_caller() {
+        use std::sync::mpsc;
+        struct Probe(mpsc::Sender<std::thread::ThreadId>);
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                self.0.send(std::thread::current().id()).unwrap();
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let slot = SessionSlot::default();
+        *slot.lock() = Some(Probe(tx));
+        drop(slot);
+        assert_ne!(
+            rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+            std::thread::current().id()
+        );
+    }
+
+    #[test]
+    fn only_the_active_statement_can_be_cancelled() {
+        use std::sync::mpsc;
+        let cancel = Cancellation::default();
+        let (tx, rx) = mpsc::channel();
+        let request = || {
+            let tx = tx.clone();
+            cancel.request(move || tx.send(()).unwrap());
+        };
+        request();
+        cancel.run(|| {
+            request();
+            request();
+        });
+        request();
+        assert_eq!(rx.try_iter().count(), 1);
+    }
 
     #[test]
     fn rejects_malformed_boundary_data() {

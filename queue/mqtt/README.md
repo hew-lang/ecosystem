@@ -13,7 +13,7 @@ hew run --pkg-path . queue/mqtt/examples/pubsub.hew
 ```
 
 Each `Conn` method is a `receive fn` that returns `T fails MqttError`, so a
-call replies with `Result<T, ActorError<MqttError>>`: `.Ok(value)` on success,
+call replies with `Result<T, ActorError<MqttError, Req>>`: `.Ok(value)` on success,
 `.Err(.Failed(error))` when the MQTT operation fails, and another `.Err` when
 the actor could not answer.
 
@@ -31,7 +31,7 @@ fn main() {
         .Ok(.Message(message)) => println(message.payload),
         .Ok(.Missing) => println("no message arrived"),
         .Err(.Failed(error)) => println(mqtt.error_message(error)),
-        .Err(_) => println("MQTT actor stopped before replying"),
+        .Err(_) => println("MQTT actor did not reply"),
     }
     stop(client);
     stopped(client);

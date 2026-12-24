@@ -16,18 +16,18 @@ fn main() {
             match client.publish("hew.example", "hello from Hew") {
                 .Ok(()) => {}
                 .Err(.Failed(error)) => println(nats.error_message(error)),
-                .Err(_) => println("NATS actor stopped before replying"),
+                .Err(_) => println("NATS actor did not reply"),
             }
             match client.next_message(subscription.clone(), 3000) {
                 .Ok(.Message(message)) => println(f"{message.subject}: {message.data}"),
                 .Ok(.Missing) => println("no message arrived within 3 seconds"),
                 .Err(.Failed(error)) => println(nats.error_message(error)),
-                .Err(_) => println("NATS actor stopped before replying"),
+                .Err(_) => println("NATS actor did not reply"),
             }
             let _ = client.unsubscribe(subscription);
         }
         .Err(.Failed(error)) => println(nats.error_message(error)),
-        .Err(_) => println("NATS actor stopped before replying"),
+        .Err(_) => println("NATS actor did not reply"),
     }
     stop(client);
     stopped(client);

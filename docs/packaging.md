@@ -37,9 +37,12 @@ package, in one place, never a second manifest for the same sources.
 The crate is a member of the workspace `Cargo.toml`, inherits its version from
 `[workspace.package]` and exposes a C ABI over `hew-cabi`. The [toolchain
 guide](toolchain.md) explains how to pin a compatible `hew-cabi` revision
-independently of the compiler. The crate owns its resources behind opaque
-integer handles. Closing a handle invalidates it. A later call against
-that handle returns a typed error.
+independently of the compiler. Database actors own a typed
+`#[opaque] #[resource]` connection. Allocate it before opening the session
+so even the initial connection can run through `#[blocking_on(conn)]`.
+Return diagnostics in the reply because the actor may resume on another
+thread. Keep result snapshots independent of the borrowed connection and
+reclaim them even when a deadline discards the reply.
 
 ## Package workflow
 
@@ -48,7 +51,7 @@ clone and a registry-backed project.
 
 ```sh
 hew add hew.math.stats    # add a published package
-hew install               # resolve and fetch
+hew pkg install           # resolve and fetch
 ```
 
 Within a package directory, `hew build` builds a declared `[native]` crate,
@@ -59,10 +62,10 @@ tests.
 
 The root [`hew.toml`](../hew.toml) lists every package as a workspace member.
 Inside the workspace a member's requirement on another member, such as
-`"hew.db.sql" = "0.7.3"`, resolves to that member's directory, so packages
+`"hew.db.sql" = "0.15.0"`, resolves to that member's directory, so packages
 bumped together are checked together before anything is on the registry.
 
-`make publish-check` runs `hew publish --workspace --dry-run`: it validates
+`make publish-check` runs `hew pkg publish --workspace --dry-run`: it validates
 every member, checks and packs each one in dependency order, and asks the
 registry which versions it already holds. `make publish` does the same and
 then uploads, signs and reads back each new version. A version the registry
@@ -73,7 +76,7 @@ so refreshing the lock changes every native package in the cohort.
 
 The publish workflow runs `make publish` with trusted publishing
 (`--auth github-actions`) on every push to `main`. A local
-`make publish` uses the credentials from `hew login` and `hew key generate`.
+`make publish` uses the credentials from `hew pkg login` and `hew pkg key generate`.
 
 ## Consuming local native sources
 
@@ -99,12 +102,12 @@ The application keeps ordinary version requirements:
 
 ```toml
 [dependencies]
-"hew.db.sql" = "0.7.3"
-"hew.db.sqlite" = "0.7.5"
+"hew.db.sql" = "0.15.0"
+"hew.db.sqlite" = "0.15.0"
 ```
 
-From `applications/`, run `hew install --offline`, then
-`hew install --offline --locked` to check the resulting lock. `hew build
+From `applications/`, run `hew pkg install --offline`, then
+`hew pkg install --offline --locked` to check the resulting lock. `hew build
 main.hew` builds the native crate from the workspace member. Cargo and rustc
 must match the compiler/runtime toolchain, and the ecosystem's `hew-cabi` pin
 must provide its expected ABI. Use matching compiler and C ABI pins for new
@@ -119,7 +122,7 @@ local source correctly fails checksum validation. A standalone path dependency
 also does not override another package's registry requirement on that name;
 the workspace supplies one source for the entire dependency graph.
 
-The current `hew publish --local` native consumer path is incomplete: its
+The current `hew pkg publish --local` native consumer path is incomplete: its
 local cache entry has no verified remote source provenance, while native
 registry resolution requires that provenance before choosing source fallback.
 Use workspace members for local native development; do not add provenance
@@ -129,7 +132,7 @@ metadata by hand or weaken the registry integrity check.
 
 `make native-sqlite` builds the Linux x86_64 SQLite archive at
 `.tooling/native-packages/hew.db.sqlite.tar.zst`. Set `NATIVE_SQLITE_ARCHIVE`
-to choose another output path. The existing `hew native build` command packs
+to choose another output path. The existing `hew pkg native build` command packs
 the source, builds its Rust static library and records the source checksum,
 target and compiler/runtime identity in the archive. Cargo and rustc are
 required on the build machine.

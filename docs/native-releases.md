@@ -11,20 +11,20 @@ workflow on `main`, setting:
 
 - `native_packages`: `all`, or package paths such as `net/http db/postgres`.
 - `native_hosts`: `both`, `x86_64`, or `aarch64`.
-- `native_sdk_version`: the exact official release, for example `0.10.0`.
+- `native_sdk_version`: the exact official release, for example `0.15.0`.
 
 The native jobs use `ubuntu-24.04` and `ubuntu-24.04-arm`. They download the
 matching official SDK and verify its release checksum and reported version.
-The repository's pinned Rust toolchain must match the SDK runtime; `hew native
+The repository's pinned Rust toolchain must match the SDK runtime; `hew pkg native
 build` checks this before compilation. The SDK supplies the publisher CLI.
 
 For each selected package the batch first checks the local source against its
 published version. A fresh consumer install then verifies any existing native
 attachment through Hew's ordinary signature, source and native-cache checks.
 Verified attachments are recorded and skipped. For a missing attachment,
-`hew native build` runs in the installed package so the native descriptor retains
+`hew pkg native build` runs in the installed package so the native descriptor retains
 the checksum of the exact published source archive. The trusted workflow then
-uploads it with `hew publish --auth github-actions --native-archive`. An unreadable or invalid attachment stops the batch.
+uploads it with `hew pkg publish --auth github-actions --native-archive`. An unreadable or invalid attachment stops the batch.
 Retries use this same path and verify earlier successful uploads before building.
 
 Each host uploads its native archives and `receipt.json`, containing the SDK
@@ -63,7 +63,7 @@ consumer execution with the next SDK is a separate qualification result.
 make native-plan NATIVE_COHORT=all NATIVE_HOST=both
 make test-native-release
 make native-build NATIVE_COHORT=net/http NATIVE_HOST=x86_64 \
-  NATIVE_SDK_ROOT=/path/to/official/sdk NATIVE_SDK_VERSION=0.10.0
+  NATIVE_SDK_ROOT=/path/to/official/sdk NATIVE_SDK_VERSION=0.15.0
 ```
 
 `native-build` builds missing archives locally. `native-publish` additionally
