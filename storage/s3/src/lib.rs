@@ -729,6 +729,15 @@ mod tests {
         }
     }
 
+    /// The MinIO service in docker-compose.yml, on the host port `make`
+    /// exports as `HEW_S3_PORT`.
+    fn minio_endpoint() -> String {
+        let port = std::env::var("HEW_S3_PORT").expect(
+            "HEW_S3_PORT is unset; run the tests through make, which reads it from docker-compose.yml",
+        );
+        format!("http://127.0.0.1:{port}")
+    }
+
     unsafe fn connect(endpoint: &str) -> i64 {
         let endpoint = string_from_str(endpoint);
         let region = string_from_str("us-east-1");
@@ -764,7 +773,7 @@ mod tests {
         let _serial = TEST_BUCKETS.lock().unwrap();
         let before = hew_s3_bucket_count();
         // SAFETY: connect()'s contract is satisfied by the fixed test literal.
-        let handle = unsafe { connect("http://127.0.0.1:9000") };
+        let handle = unsafe { connect(&minio_endpoint()) };
         assert_ne!(handle, 0);
         assert_eq!(hew_s3_bucket_count(), before + 1);
         // SAFETY: `handle` came from connect() above; hew_s3_close is
@@ -894,7 +903,7 @@ mod tests {
     fn presign_validates_method_and_returns_managed_string() {
         let _serial = TEST_BUCKETS.lock().unwrap();
         // SAFETY: connect()'s contract is satisfied by the fixed test literal.
-        let handle = unsafe { connect("http://127.0.0.1:9000") };
+        let handle = unsafe { connect(&minio_endpoint()) };
         let key = string_from_str("a b");
         let get_method = string_from_str("GET");
         // SAFETY: `key` and `get_method` are live managed Hew strings.
@@ -997,7 +1006,7 @@ mod tests {
     fn minio_round_trip_preserves_binary_and_missing() {
         let _serial = TEST_BUCKETS.lock().unwrap();
         // SAFETY: connect()'s contract is satisfied by the fixed test literal.
-        let handle = unsafe { connect("http://127.0.0.1:9000") };
+        let handle = unsafe { connect(&minio_endpoint()) };
         let body_data = [65_u8, 0, 66];
         let body = BytesTriple {
             ptr: body_data.as_ptr().cast_mut(),
