@@ -1,6 +1,6 @@
 [package]
 name = "hew.queue.nats"
-version = "0.7.6"
+version = "0.7.7"
 edition = "2026"
 hew = ">=0.15.0"
 description = "Typed, actor-owned NATS pub/sub and request/reply client"
