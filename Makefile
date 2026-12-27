@@ -156,3 +156,17 @@ lint-native-release:
 	actionlint .github/workflows/publish.yml .github/workflows/ci.yml
 	shellcheck scripts/setup-native-system-deps.sh
 	git diff --check
+
+# What CI runs, cheapest first. Run it before pushing. It starts the
+# docker-compose.yml services and leaves them running.
+.PHONY: preflight
+preflight:
+	$(MAKE) test-native-release
+	$(MAKE) check-compat
+	$(MAKE) lint
+	$(MAKE) publish-check
+	$(MAKE) check
+	docker compose up --detach --wait
+	$(MAKE) test
+	$(MAKE) test-native
+	$(MAKE) test-crates
