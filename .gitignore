@@ -21,6 +21,4 @@ magick-*.png
 .tooling/
 .hew/
 
-# lefthook per-developer overrides
-lefthook-local.yml
 .tmp/

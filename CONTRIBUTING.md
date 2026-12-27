@@ -15,8 +15,7 @@ tests use.
 dependencies each one needs.
 
 Everything must be warning-free under the pinned compiler, not just
-error-free. A `lefthook` pre-commit hook formats staged files for you if you
-have it installed.
+error-free.
 
 ## Adding a package
 
