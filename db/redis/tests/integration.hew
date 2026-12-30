@@ -99,13 +99,14 @@ fn client_actor() -> redis.Conn {
 fn publish_when_subscribed(client: redis.Conn, channel: string, message: bytes) {
     // Redis reports zero until SUBSCRIBE has taken effect. Retry only
     // undelivered messages and stop as soon as the subscriber accepts one.
-    loop {
+    for _attempt in 0..1000 {
         match client.publish(channel, message) {
             .Ok(0) => sleep(1ms),
             .Ok(1) => return,
             _ => assert(false),
         }
     }
+    panic("no subscriber received the message");
 }
 
 #[test]
