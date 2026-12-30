@@ -25,7 +25,19 @@ jobs:
       - name: Load toolchain pins
         run: grep '^[A-Z_]*=' toolchain.env >> "$GITHUB_ENV"
 
+      # A pull request reads the copy main saved, so Hew is built only when a
+      # pin or the way it is built changes.
+      - name: Restore the built Hew toolchain
+        id: hew
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tooling/target/release-lib
+            .tooling/target/std
+          key: hew-${{ runner.os }}-${{ runner.arch }}-${{ env.HEW_REVISION }}-${{ hashFiles('toolchain.env', 'rust-toolchain.toml', 'Makefile', 'scripts/check_toolchain.py') }}
+
       - name: Check out pinned Hew source
+        if: steps.hew.outputs.cache-hit != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: hew-lang/hew
@@ -38,6 +50,7 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
 
       - name: Reclaim runner image disk
+        if: steps.hew.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -63,13 +76,16 @@ jobs:
       # Only the binary, its runtime library and std are needed afterwards; the
       # build tree is removed to leave disk for the native crates.
       - name: Build pinned Hew toolchain
+        if: steps.hew.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           HEW_SOURCE=.tooling/hew make toolchain CHECK_CANDIDATE=1
           find .tooling/target/release-lib -mindepth 1 -maxdepth 1 \
             ! -name hew ! -name libhew_native.a -exec rm -rf {} +
-          echo "HEW=$GITHUB_WORKSPACE/.tooling/target/release-lib/hew" >> "$GITHUB_ENV"
+
+      - name: Select the pinned Hew toolchain
+        run: echo "HEW=$GITHUB_WORKSPACE/.tooling/target/release-lib/hew" >> "$GITHUB_ENV"
 
       # Validates and checks every member and compares it with the registry,
       # so a changed package that kept its published version fails here.
@@ -103,4 +119,6 @@ jobs:
 
       - name: Stop integration services
         if: ${{ always() }}
-        run: docker compose down
+        run: |
+          docker compose down
+          df -h /
