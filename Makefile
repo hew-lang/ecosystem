@@ -147,6 +147,22 @@ native-build:
 native-qualify:
 	python3 scripts/native-release.py qualify --packages "$(NATIVE_COHORT)" --host "$(NATIVE_HOST)" --sdk "$(NATIVE_SDK_ROOT)" --version "$(NATIVE_SDK_VERSION)" --output "$(NATIVE_OUTPUT)"
 
+# hew.compiler comes from a Hew release: its source from a checkout of the tag,
+# and its runtime module from the SDK, so that what it compiles runs with that
+# release's `hew`. It refuses to replace a package that is already written.
+COMPILER_PACKAGE := $(CURDIR)/.tooling/compiler
+.PHONY: compiler-package compiler-publish
+compiler-package:
+	$(if $(HEW_SOURCE),,$(error HEW_SOURCE is unset; point it at a hew checkout at v$(NATIVE_SDK_VERSION)))
+	test "$$(git -C "$(HEW_SOURCE)" rev-parse HEAD)" = \
+		"$$(git -C "$(HEW_SOURCE)" rev-parse "v$(NATIVE_SDK_VERSION)^{commit}")"
+	cd "$(HEW_SOURCE)" && cargo run --locked --quiet -p xtask -- compiler-package \
+		--output "$(COMPILER_PACKAGE)" --rev "$$(git rev-parse HEAD)" \
+		--runtime "$(abspath $(NATIVE_SDK_ROOT))/lib/wasm32-wasip1/hew_runtime.wasm"
+
+compiler-publish:
+	cd "$(COMPILER_PACKAGE)" && "$(abspath $(NATIVE_SDK_ROOT))/bin/hew" pkg publish --auth $(PUBLISH_AUTH)
+
 native-publish:
 	$(MAKE) native-build NATIVE_RELEASE_ARGS="--publish $(NATIVE_RELEASE_ARGS)"
 

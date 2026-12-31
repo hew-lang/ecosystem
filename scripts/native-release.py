@@ -25,6 +25,9 @@ HOSTS = {
         "archive": "linux-aarch64",
     },
 }
+# `make compiler-package` writes hew.compiler here from a Hew release. Its source
+# is part of Hew and is not kept in this repository.
+COMPILER = ".tooling/compiler"
 SYSTEM = {
     "image/magick": "ImageMagick 7 (MagickWand), its delegates and development headers",
 }
@@ -40,6 +43,9 @@ def packages(root=None):
         manifest = tomllib.loads(path.read_text())
         if manifest.get("native", {}).get("crate"):
             result[relative] = manifest["package"]
+    compiler = root / COMPILER / "hew.toml"
+    if compiler.is_file():
+        result[COMPILER] = tomllib.loads(compiler.read_text())["package"]
     return result
 
 
@@ -207,6 +213,8 @@ def qualify(args):
                 "HEW_HOME": str(project / "profile"),
                 "TMPDIR": str(project / "tmp"),
             }
+            if path == COMPILER:
+                environment["HEW_TEST_INSTALLED"] = str(hew)
             for variable in ("CARGO", "RUSTC", "RUSTUP_TOOLCHAIN"):
                 environment.pop(variable, None)
             tools = {
