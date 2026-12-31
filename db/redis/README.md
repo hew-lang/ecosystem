@@ -9,7 +9,7 @@ even with a single worker.
 ## Example
 
 Run Redis locally on its default port, then save this as `main.hew` in a
-project that depends on `hew.db.redis = "0.15.0"`:
+project that depends on `hew.db.redis = "0.15.1"`:
 
 ```hew
 import hew.db.redis;
