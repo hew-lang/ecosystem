@@ -3,19 +3,19 @@
 ## Before you push
 
 ```sh
-make lint                                         # cargo fmt and clippy
-make check                                        # hew fmt and hew check, every source
-docker compose up --detach --wait                 # the services the tests and examples use
-make test test-native                             # every Hew test and example
-make test-crates                                  # the native crates' Rust tests
+make preflight
 ```
+
+It runs what CI runs: Rust and Hew formatting and lints, a dry run of the
+workspace publish (which catches a changed package whose version was not
+bumped), and every Hew and Rust test. Docker supplies the services that the
+tests use.
 
 [`docs/toolchain.md`](docs/toolchain.md) describes these targets and the system
 dependencies each one needs.
 
 Everything must be warning-free under the pinned compiler, not just
-error-free. A `lefthook` pre-commit hook formats staged files for you if you
-have it installed.
+error-free.
 
 ## Adding a package
 
