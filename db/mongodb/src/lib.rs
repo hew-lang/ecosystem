@@ -7,22 +7,19 @@
 //!
 //! Strings cross the boundary as managed Hew strings: inbound handles are
 //! borrowed for the call and returned handles are freshly allocated owners.
-//! Operation status, error kind, and value presence are thread-local so the
-//! Hew actor can distinguish errors, missing documents, empty values, and
-//! cursor exhaustion.
+//! Native replies carry the operation status and value across pool threads.
+//! Cursor reads only access prefetched JSON documents.
 
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use mongodb::bson::{doc, Document};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::ops::{Deref, DerefMut};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex};
 
-static CONNECTIONS: LazyLock<Mutex<HashMap<i64, Arc<MongoConnection>>>> =
+static CURSORS: LazyLock<Mutex<HashMap<i64, MongoCursor>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static CURSORS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
-static NEXT_CONNECTION_HANDLE: AtomicI64 = AtomicI64::new(1);
+static NEXT_CURSOR: AtomicI64 = AtomicI64::new(1);
 
 /// Hew's C-ABI representation for an owned `bytes` value.
 #[repr(C)]
@@ -134,10 +131,34 @@ fn doc_to_json(document: Document) -> Result<String, String> {
         .map_err(|error| format!("could not serialize MongoDB document as JSON: {error}"))
 }
 
+#[derive(Debug, Default)]
+pub struct MongoConnection {
+    session: Option<Session>,
+}
+
 #[derive(Debug)]
-struct MongoConnection {
+struct Session {
     client: mongodb::sync::Client,
     database: String,
+    pending: i64,
+}
+
+impl Session {
+    // If the runtime discarded the reply, no Hew cursor exists to close it.
+    fn discard_pending(&mut self) {
+        if self.pending != 0 {
+            CURSORS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&std::mem::take(&mut self.pending));
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.discard_pending();
+    }
 }
 
 #[derive(Debug)]
@@ -146,125 +167,63 @@ struct MongoCursor {
     index: usize,
 }
 
-fn register_connection(value: MongoConnection) -> i64 {
-    let handle = NEXT_CONNECTION_HANDLE.fetch_add(1, Ordering::Relaxed);
-    if handle <= 0 {
+fn register_cursor(value: MongoCursor) -> i64 {
+    let key = NEXT_CURSOR.fetch_add(1, Ordering::Relaxed);
+    if key <= 0 {
         std::process::abort();
     }
-    if let Ok(mut connections) = CONNECTIONS.lock() {
-        connections.insert(handle, Arc::new(value));
-        handle
-    } else {
-        set_error(
-            ErrorKind::Internal,
-            "MongoDB connection handle registry is unavailable",
-        );
-        0
+    CURSORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key, value);
+    key
+}
+
+#[derive(Debug)]
+#[repr(C)]
+pub struct NativeReply {
+    kind: i32,
+    message: *mut HewString,
+    value: i64,
+    data: BytesTriple,
+}
+
+fn reply(value: i64, data: BytesTriple) -> NativeReply {
+    NativeReply {
+        kind: hew_mongodb_last_error_kind(),
+        message: hew_mongodb_last_error(),
+        value,
+        data,
     }
 }
 
-fn register_box<T>(value: T, registry: &Mutex<HashSet<usize>>, label: &str) -> Option<i64> {
-    let pointer = Box::into_raw(Box::new(value));
-    let address = pointer.addr();
-    let Ok(handle) = i64::try_from(address) else {
-        // SAFETY: conversion failed before the pointer escaped this function.
-        drop(unsafe { Box::from_raw(pointer) });
-        set_error(ErrorKind::Internal, format!("{label} address is too large"));
-        return None;
-    };
-    if let Ok(mut handles) = registry.lock() {
-        handles.insert(address);
-        Some(handle)
-    } else {
-        // SAFETY: registration failed before the pointer escaped this function.
-        drop(unsafe { Box::from_raw(pointer) });
-        set_error(
-            ErrorKind::Internal,
-            format!("{label} handle registry is unavailable"),
-        );
-        None
-    }
+#[unsafe(no_mangle)]
+pub extern "C" fn hew_mongodb_connect() -> Box<MongoConnection> {
+    Box::default()
 }
 
-struct RegisteredMut<'a, T> {
-    _registry: MutexGuard<'a, HashSet<usize>>,
-    pointer: *mut T,
+#[unsafe(no_mangle)]
+pub extern "C" fn hew_mongodb_disconnect(conn: &mut MongoConnection) -> i32 {
+    conn.session.take();
+    0
 }
 
-impl<T> Deref for RegisteredMut<'_, T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        // SAFETY: registry membership owns this allocation and the held guard
-        // prevents concurrent removal for the reference lifetime.
-        unsafe { &*self.pointer }
-    }
+#[unsafe(no_mangle)]
+pub extern "C" fn hew_mongodb_close(conn: Box<MongoConnection>) {
+    drop(conn);
 }
 
-impl<T> DerefMut for RegisteredMut<'_, T> {
-    fn deref_mut(&mut self) -> &mut T {
-        // SAFETY: the exclusive registry guard serializes all registered
-        // access, so no other mutable reference can coexist.
-        unsafe { &mut *self.pointer }
-    }
-}
-
-fn registered_mut<T>(
-    handle: i64,
-    registry: &'static Mutex<HashSet<usize>>,
-    label: &str,
-) -> Option<RegisteredMut<'static, T>> {
-    let Ok(address) = usize::try_from(handle) else {
-        set_error(ErrorKind::Internal, format!("invalid {label} handle"));
-        return None;
-    };
-    let Ok(handles) = registry.lock() else {
-        set_error(
-            ErrorKind::Internal,
-            format!("{label} handle registry is unavailable"),
-        );
-        return None;
-    };
-    if !handles.contains(&address) {
-        set_error(ErrorKind::Internal, format!("stale {label} handle"));
-        return None;
-    }
-    Some(RegisteredMut {
-        _registry: handles,
-        pointer: address as *mut T,
-    })
-}
-
-fn connection(handle: i64) -> Option<Arc<MongoConnection>> {
-    let Ok(connections) = CONNECTIONS.lock() else {
-        set_error(
-            ErrorKind::Internal,
-            "MongoDB connection handle registry is unavailable",
-        );
-        return None;
-    };
-    let connection = connections.get(&handle).cloned();
-    drop(connections);
-    if connection.is_none() {
-        set_error(ErrorKind::Internal, "stale MongoDB connection handle");
-    }
-    connection
-}
-
-fn cursor(handle: i64) -> Option<RegisteredMut<'static, MongoCursor>> {
-    registered_mut(handle, &CURSORS, "MongoDB cursor")
-}
-
-/// Connect and ping a `MongoDB` server, returning an owned native handle.
+/// Connect and ping a `MongoDB` server.
 ///
 /// # Safety
 /// `uri` and `database` must each be null (the empty string) or a live
 /// managed Hew string handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_mongodb_connect(
+pub unsafe extern "C" fn hew_mongodb_open(
+    conn: &mut MongoConnection,
     uri: *const HewString,
     database: *const HewString,
-) -> i64 {
+) -> NativeReply {
     let uri = unsafe { string_as_str(uri) };
     let database = unsafe { string_as_str(database) };
     if database.is_empty() {
@@ -272,7 +231,7 @@ pub unsafe extern "C" fn hew_mongodb_connect(
             ErrorKind::Connect,
             "MongoDB database name must not be empty",
         );
-        return 0;
+        return reply(0, empty_bytes());
     }
     let client = match mongodb::sync::Client::with_uri_str(uri) {
         Ok(client) => client,
@@ -281,7 +240,7 @@ pub unsafe extern "C" fn hew_mongodb_connect(
                 ErrorKind::Connect,
                 format!("could not parse MongoDB URI: {error}"),
             );
-            return 0;
+            return reply(0, empty_bytes());
         }
     };
     if let Err(error) = client
@@ -293,13 +252,15 @@ pub unsafe extern "C" fn hew_mongodb_connect(
             ErrorKind::Connect,
             format!("could not connect to MongoDB: {error}"),
         );
-        return 0;
+        return reply(0, empty_bytes());
     }
     clear_error(true);
-    register_connection(MongoConnection {
+    conn.session = Some(Session {
+        pending: 0,
         client,
         database: database.to_owned(),
-    })
+    });
+    reply(0, empty_bytes())
 }
 
 /// Insert one JSON document.
@@ -309,13 +270,24 @@ pub unsafe extern "C" fn hew_mongodb_connect(
 /// string) or a live managed Hew string handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_mongodb_insert_one(
-    conn: i64,
+    conn: &mut MongoConnection,
+    collection: *const HewString,
+    document: *const HewString,
+) -> NativeReply {
+    let Some(conn) = conn.session.as_mut() else {
+        set_error(ErrorKind::Internal, "MongoDB connection is closed");
+        return reply(0, empty_bytes());
+    };
+    conn.discard_pending();
+    let value = unsafe { insert_one(conn, collection, document) };
+    reply(i64::from(hew_mongodb_last_value_present()), value)
+}
+
+unsafe fn insert_one(
+    conn: &mut Session,
     collection: *const HewString,
     document: *const HewString,
 ) -> BytesTriple {
-    let Some(conn) = connection(conn) else {
-        return empty_bytes();
-    };
     let collection = unsafe { string_as_str(collection) };
     let document = unsafe { string_as_str(document) };
     let document = match json_to_doc(document, "document") {
@@ -350,13 +322,24 @@ pub unsafe extern "C" fn hew_mongodb_insert_one(
 /// string) or a live managed Hew string handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_mongodb_find_one(
-    conn: i64,
+    conn: &mut MongoConnection,
+    collection: *const HewString,
+    filter: *const HewString,
+) -> NativeReply {
+    let Some(conn) = conn.session.as_mut() else {
+        set_error(ErrorKind::Internal, "MongoDB connection is closed");
+        return reply(0, empty_bytes());
+    };
+    conn.discard_pending();
+    let value = unsafe { find_one(conn, collection, filter) };
+    reply(i64::from(hew_mongodb_last_value_present()), value)
+}
+
+unsafe fn find_one(
+    conn: &mut Session,
     collection: *const HewString,
     filter: *const HewString,
 ) -> BytesTriple {
-    let Some(conn) = connection(conn) else {
-        return empty_bytes();
-    };
     let collection = unsafe { string_as_str(collection) };
     let filter = unsafe { string_as_str(filter) };
     let filter = match json_to_doc(filter, "filter") {
@@ -401,13 +384,20 @@ pub unsafe extern "C" fn hew_mongodb_find_one(
 /// string) or a live managed Hew string handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_mongodb_find(
-    conn: i64,
+    conn: &mut MongoConnection,
     collection: *const HewString,
     filter: *const HewString,
-) -> i64 {
-    let Some(conn) = connection(conn) else {
-        return 0;
+) -> NativeReply {
+    let Some(conn) = conn.session.as_mut() else {
+        set_error(ErrorKind::Internal, "MongoDB connection is closed");
+        return reply(0, empty_bytes());
     };
+    conn.discard_pending();
+    let value = unsafe { find(conn, collection, filter) };
+    reply(value, empty_bytes())
+}
+
+unsafe fn find(conn: &mut Session, collection: *const HewString, filter: *const HewString) -> i64 {
     let collection = unsafe { string_as_str(collection) };
     let filter = unsafe { string_as_str(filter) };
     let filter = match json_to_doc(filter, "filter") {
@@ -448,7 +438,8 @@ pub unsafe extern "C" fn hew_mongodb_find(
         }
     }
     clear_error(true);
-    register_box(MongoCursor { items, index: 0 }, &CURSORS, "MongoDB cursor").unwrap_or(0)
+    conn.pending = register_cursor(MongoCursor { items, index: 0 });
+    conn.pending
 }
 
 /// Return one cursor item, distinguishing exhaustion through value presence.
@@ -457,7 +448,11 @@ pub unsafe extern "C" fn hew_mongodb_find(
 /// `cursor_handle` must be a live cursor handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_mongodb_cursor_next(cursor_handle: i64) -> BytesTriple {
-    let Some(mut cursor) = cursor(cursor_handle) else {
+    let mut cursors = CURSORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(cursor) = cursors.get_mut(&cursor_handle) else {
+        set_error(ErrorKind::Internal, "stale MongoDB cursor handle");
         return empty_bytes();
     };
     if cursor.index < cursor.items.len() {
@@ -485,14 +480,26 @@ fn parse_operation_inputs<'a>(
 /// string) or a live managed Hew string handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_mongodb_update_one(
-    conn: i64,
+    conn: &mut MongoConnection,
+    collection: *const HewString,
+    filter: *const HewString,
+    update: *const HewString,
+) -> NativeReply {
+    let Some(conn) = conn.session.as_mut() else {
+        set_error(ErrorKind::Internal, "MongoDB connection is closed");
+        return reply(0, empty_bytes());
+    };
+    conn.discard_pending();
+    let value = unsafe { update_one(conn, collection, filter, update) };
+    reply(value, empty_bytes())
+}
+
+unsafe fn update_one(
+    conn: &mut Session,
     collection: *const HewString,
     filter: *const HewString,
     update: *const HewString,
 ) -> i64 {
-    let Some(conn) = connection(conn) else {
-        return 0;
-    };
     let collection = unsafe { string_as_str(collection) };
     let filter = unsafe { string_as_str(filter) };
     let update = unsafe { string_as_str(update) };
@@ -540,13 +547,24 @@ pub unsafe extern "C" fn hew_mongodb_update_one(
 /// string) or a live managed Hew string handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_mongodb_delete_one(
-    conn: i64,
+    conn: &mut MongoConnection,
+    collection: *const HewString,
+    filter: *const HewString,
+) -> NativeReply {
+    let Some(conn) = conn.session.as_mut() else {
+        set_error(ErrorKind::Internal, "MongoDB connection is closed");
+        return reply(0, empty_bytes());
+    };
+    conn.discard_pending();
+    let value = unsafe { delete_one(conn, collection, filter) };
+    reply(value, empty_bytes())
+}
+
+unsafe fn delete_one(
+    conn: &mut Session,
     collection: *const HewString,
     filter: *const HewString,
 ) -> i64 {
-    let Some(conn) = connection(conn) else {
-        return 0;
-    };
     let collection = unsafe { string_as_str(collection) };
     let filter = unsafe { string_as_str(filter) };
     let (collection, filter) = match parse_operation_inputs(collection, filter) {
@@ -586,13 +604,20 @@ pub unsafe extern "C" fn hew_mongodb_delete_one(
 /// string) or a live managed Hew string handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hew_mongodb_count(
-    conn: i64,
+    conn: &mut MongoConnection,
     collection: *const HewString,
     filter: *const HewString,
-) -> i64 {
-    let Some(conn) = connection(conn) else {
-        return 0;
+) -> NativeReply {
+    let Some(conn) = conn.session.as_mut() else {
+        set_error(ErrorKind::Internal, "MongoDB connection is closed");
+        return reply(0, empty_bytes());
     };
+    conn.discard_pending();
+    let value = unsafe { count(conn, collection, filter) };
+    reply(value, empty_bytes())
+}
+
+unsafe fn count(conn: &mut Session, collection: *const HewString, filter: *const HewString) -> i64 {
     let collection = unsafe { string_as_str(collection) };
     let filter = unsafe { string_as_str(filter) };
     let (collection, filter) = match parse_operation_inputs(collection, filter) {
@@ -634,48 +659,13 @@ pub unsafe extern "C" fn hew_mongodb_cursor_free(cursor: i64) {
     if cursor == 0 {
         return;
     }
-    let Ok(address) = usize::try_from(cursor) else {
-        set_error(ErrorKind::Internal, "invalid MongoDB cursor handle");
-        return;
-    };
-    let removed = if let Ok(mut handles) = CURSORS.lock() {
-        handles.remove(&address)
-    } else {
-        set_error(
-            ErrorKind::Internal,
-            "MongoDB cursor handle registry is unavailable",
-        );
-        return;
-    };
-    if !removed {
+    if CURSORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&cursor)
+        .is_none()
+    {
         set_error(ErrorKind::Internal, "stale MongoDB cursor handle");
-        return;
-    }
-    // SAFETY: the handle was allocated by hew_mongodb_find and is uniquely
-    // owned by the Hew NativeCursor resource.
-    drop(unsafe { Box::from_raw(address as *mut MongoCursor) });
-}
-
-/// Close a connection. Zero is accepted as a no-op.
-///
-/// # Safety
-/// Non-zero handles must be live and closed exactly once.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hew_mongodb_close(conn: i64) {
-    if conn == 0 {
-        return;
-    }
-    let removed = if let Ok(mut connections) = CONNECTIONS.lock() {
-        connections.remove(&conn).is_some()
-    } else {
-        set_error(
-            ErrorKind::Internal,
-            "MongoDB connection handle registry is unavailable",
-        );
-        return;
-    };
-    if !removed {
-        set_error(ErrorKind::Internal, "stale MongoDB connection handle");
     }
 }
 
@@ -800,30 +790,31 @@ mod tests {
     }
 
     #[test]
-    fn stale_connection_handle_returns_internal_error() {
+    fn unopened_connection_returns_internal_error() {
         // SAFETY: the null handles are the canonical empty strings and the
-        // stale connection is rejected before they are read.
-        let result = unsafe { hew_mongodb_insert_one(0, std::ptr::null(), std::ptr::null()) };
+        // unopened connection is rejected before they are read.
+        let result = unsafe {
+            hew_mongodb_insert_one(
+                &mut hew_mongodb_connect(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
         // SAFETY: result is an owned native bytes value.
-        assert_eq!(unsafe { owned_byte_vec(result) }, b"");
+        assert_eq!(unsafe { owned_byte_vec(result.data) }, b"");
         assert_eq!(hew_mongodb_last_status(), -1);
         assert_eq!(hew_mongodb_last_error_kind(), ErrorKind::Internal as i32);
         // SAFETY: error pointer is an owned managed string.
-        let message = unsafe { owned_string(hew_mongodb_last_error()) };
-        assert_eq!(message, "stale MongoDB connection handle");
+        let message = unsafe { owned_string(result.message) };
+        assert_eq!(message, "MongoDB connection is closed");
     }
 
     #[test]
     fn cursor_items_and_exhaustion_are_distinct() {
-        let handle = register_box(
-            MongoCursor {
-                items: vec![String::new(), r#"{"n":2}"#.to_owned()],
-                index: 0,
-            },
-            &CURSORS,
-            "MongoDB cursor",
-        )
-        .unwrap();
+        let handle = register_cursor(MongoCursor {
+            items: vec![String::new(), r#"{"n":2}"#.to_owned()],
+            index: 0,
+        });
         // SAFETY: handle owns a live cursor.
         let first = unsafe { owned_byte_vec(hew_mongodb_cursor_next(handle)) };
         assert_eq!(first, b"");
@@ -854,15 +845,10 @@ mod tests {
 
     #[test]
     fn closed_cursor_handle_is_rejected_without_double_free() {
-        let handle = register_box(
-            MongoCursor {
-                items: Vec::new(),
-                index: 0,
-            },
-            &CURSORS,
-            "MongoDB cursor",
-        )
-        .unwrap();
+        let handle = register_cursor(MongoCursor {
+            items: Vec::new(),
+            index: 0,
+        });
         // SAFETY: first call uniquely frees the registered cursor.
         unsafe { hew_mongodb_cursor_free(handle) };
         // SAFETY: second call deliberately exercises stale-handle rejection.
@@ -880,16 +866,11 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let handle = register_box(
-            MongoCursor {
-                items: vec!["held".to_owned()],
-                index: 0,
-            },
-            &CURSORS,
-            "MongoDB cursor",
-        )
-        .unwrap();
-        let guard = cursor(handle).expect("cursor should be registered");
+        let handle = register_cursor(MongoCursor {
+            items: vec!["held".to_owned()],
+            index: 0,
+        });
+        let guard = CURSORS.lock().unwrap();
         let (finished_tx, finished_rx) = mpsc::channel();
         let closer = std::thread::spawn(move || {
             // SAFETY: close competes with a registered guard and must wait.
@@ -897,13 +878,13 @@ mod tests {
             finished_tx.send(()).unwrap();
         });
         assert!(finished_rx.recv_timeout(Duration::from_millis(20)).is_err());
-        assert_eq!(guard.items[0], "held");
+        assert_eq!(guard[&handle].items[0], "held");
         drop(guard);
         finished_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("close should finish after the use guard drops");
         closer.join().unwrap();
-        assert!(cursor(handle).is_none());
+        assert!(!CURSORS.lock().unwrap().contains_key(&handle));
     }
 
     #[test]
@@ -911,13 +892,14 @@ mod tests {
         let uri = string_from_str("not a uri");
         let database = string_from_str("test");
         // SAFETY: both arguments are live managed strings.
-        let handle = unsafe { hew_mongodb_connect(uri, database) };
+        let result = unsafe { hew_mongodb_open(&mut hew_mongodb_connect(), uri, database) };
         // SAFETY: these are the unique releases of both managed allocations.
         unsafe {
             string_release(uri);
             string_release(database);
         }
-        assert_eq!(handle, 0);
+        assert_eq!(result.kind, ErrorKind::Connect as i32);
+        unsafe { string_release(result.message) };
         assert_eq!(hew_mongodb_last_status(), -1);
         assert_eq!(hew_mongodb_last_error_kind(), ErrorKind::Connect as i32);
     }
@@ -927,10 +909,11 @@ mod tests {
         let uri = string_from_str("mongodb://127.0.0.1:27017");
         // SAFETY: the URI is a live managed string and null is the canonical
         // empty database name.
-        let handle = unsafe { hew_mongodb_connect(uri, std::ptr::null()) };
+        let result = unsafe { hew_mongodb_open(&mut hew_mongodb_connect(), uri, std::ptr::null()) };
         // SAFETY: this is the unique release of the managed allocation.
         unsafe { string_release(uri) };
-        assert_eq!(handle, 0);
+        assert_eq!(result.kind, ErrorKind::Connect as i32);
+        unsafe { string_release(result.message) };
         assert_eq!(hew_mongodb_last_error_kind(), ErrorKind::Connect as i32);
         // SAFETY: error pointer is an owned managed string.
         assert_eq!(
@@ -946,13 +929,14 @@ mod tests {
         );
         let database = string_from_str("test");
         // SAFETY: both arguments are live managed strings.
-        let handle = unsafe { hew_mongodb_connect(uri, database) };
+        let result = unsafe { hew_mongodb_open(&mut hew_mongodb_connect(), uri, database) };
         // SAFETY: these are the unique releases of both managed allocations.
         unsafe {
             string_release(uri);
             string_release(database);
         }
-        assert_eq!(handle, 0);
+        assert_eq!(result.kind, ErrorKind::Connect as i32);
+        unsafe { string_release(result.message) };
         assert_eq!(hew_mongodb_last_status(), -1);
         assert_eq!(hew_mongodb_last_error_kind(), ErrorKind::Connect as i32);
         // SAFETY: error pointer is an owned managed string.

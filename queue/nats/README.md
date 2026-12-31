@@ -12,7 +12,7 @@ hew run --pkg-path . queue/nats/examples/pubsub.hew
 ```
 
 Each `Conn` method is a `receive fn` that returns `T fails NatsError`, so a
-call replies with `Result<T, ActorError<NatsError>>`: `.Ok(value)` on success,
+call replies with `Result<T, ActorError<NatsError, Req>>`: `.Ok(value)` on success,
 `.Err(.Failed(error))` when the NATS operation fails, and another `.Err` when
 the actor could not answer.
 
@@ -28,12 +28,12 @@ fn main() {
                 .Ok(.Message(message)) => println(message.data),
                 .Ok(.Missing) => println("no message arrived"),
                 .Err(.Failed(error)) => println(nats.error_message(error)),
-                .Err(_) => println("NATS actor stopped before replying"),
+                .Err(_) => println("NATS actor did not reply"),
             }
             let _ = client.unsubscribe(subscription);
         }
         .Err(.Failed(error)) => println(nats.error_message(error)),
-        .Err(_) => println("NATS actor stopped before replying"),
+        .Err(_) => println("NATS actor did not reply"),
     }
     stop(client);
     stopped(client);

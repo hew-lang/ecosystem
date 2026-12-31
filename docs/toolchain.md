@@ -77,7 +77,7 @@ build.
 | `test` | `hew test` over every package directory except `NATIVE_PACKAGES`: inline module tests, `tests/`, and the test in every example | the `docker-compose.yml` services |
 | `test-native` | the same over `NATIVE_PACKAGES` (ImageMagick) | the above, plus ImageMagick 7 development files and `pkg-config` |
 | `test-crates` | `cargo test` over every native crate, with the integration tests | the `docker-compose.yml` services and the `test-native` libraries |
-| `publish-check` | `hew publish --workspace --dry-run` | read access to the registry |
+| `publish-check` | `hew pkg publish --workspace --dry-run` | read access to the registry |
 
 The MQTT broker listens on the host port `HEW_MQTT_PORT` names, with its
 default in `docker-compose.yml`. The Makefile reads that default and exports
@@ -87,7 +87,7 @@ queue/mqtt` directly needs `HEW_MQTT_PORT` set.
 
 Packages are found by their `hew.toml`, and `hew test` finds every `#[test]`
 below them, so a new package, test file or example needs no list updated.
-Before checking or testing, `make` runs `hew install --locked` in each package
+Before checking or testing, `make` runs `hew pkg install --locked` in each package
 that tracks a `hew.lock`, which links the members it depends on into its
 `.hew/packages`.
 
@@ -97,3 +97,23 @@ archive, and runs `make lint`. Those steps live in
 
 `make toolchain` builds the pinned binary into `.tooling/` and refuses to build
 if the checkout named by `HEW_SOURCE` is not at `HEW_REVISION` or is dirty.
+
+## Database driver tests
+
+Start the four servers from the repository root and use the same compiler
+for the driver tests and their controls. Set `HEW` to an absolute path when
+overriding the default compiler. The control script uses `TMPDIR` for its
+temporary source copy.
+
+```sh
+docker compose up --detach --wait mongo mysql postgres redis
+HEW_WORKERS=1 make test PACKAGES="db/mongodb db/mysql db/postgres db/redis db/sql db/sqlite"
+make test-crates CRATES="hew-ecosystem-db-mongodb hew-ecosystem-db-mysql hew-ecosystem-db-postgres hew-ecosystem-db-redis hew-ecosystem-db-sql hew-ecosystem-db-sqlite"
+make test-driver-controls
+docker compose stop mongo mysql postgres redis
+```
+
+The SQL tests expect an interrupted query to return in under a second.
+The controls remove the interrupt hooks and run the same deadline and
+reuse checks, expecting the queries to take at least a second. Redis and
+MongoDB exercise the wait for completion directly in their normal suites.

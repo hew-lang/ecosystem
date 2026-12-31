@@ -9,9 +9,8 @@
 
 //! Native `PostgreSQL` support for `hew.db.postgres`.
 //!
-//! Opaque integer handles own connections and immutable query results. A
-//! connection is cloned out of its registry before its mutex is acquired, so
-//! registry locks never span network I/O.
+//! The actor owns a boxed connection. Only its independent interrupt
+//! capability can race an operation on the session.
 
 #[cfg(test)]
 use hew_cabi::string::string_release;
@@ -169,29 +168,15 @@ fn error_text(error: &postgres::Error) -> String {
     message
 }
 
-struct PgConnection {
-    inner: postgres::Client,
-}
-
-impl std::fmt::Debug for PgConnection {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PgConnection")
-            .finish_non_exhaustive()
-    }
-}
-
 #[derive(Debug)]
 struct PgResult {
     columns: Vec<String>,
     rows: Vec<Vec<Option<Vec<u8>>>>,
 }
 
-static CONNECTIONS: LazyLock<Mutex<HashMap<i64, Arc<Mutex<PgConnection>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static OPEN: AtomicI64 = AtomicI64::new(0);
 static RESULTS: LazyLock<Mutex<HashMap<i64, Arc<PgResult>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static NEXT_CONNECTION: AtomicI64 = AtomicI64::new(1);
 static NEXT_RESULT: AtomicI64 = AtomicI64::new(1);
 
 fn register<T>(
@@ -247,10 +232,6 @@ fn unregister<T>(registry: &Mutex<HashMap<i64, Arc<T>>>, handle: i64) {
         }
         Err(_) => std::process::abort(),
     }
-}
-
-fn connection(handle: i64) -> Option<Arc<Mutex<PgConnection>>> {
-    registered(&CONNECTIONS, handle, "connection")
 }
 
 fn result(handle: i64) -> Option<Arc<PgResult>> {
@@ -334,7 +315,7 @@ fn cell_to_bytes(row: &postgres::Row, index: usize) -> Result<Option<Vec<u8>>, p
 }
 
 fn query_result(
-    connection: &mut PgConnection,
+    connection: &mut Session,
     sql: &str,
     params: &[PgParam],
 ) -> Result<PgResult, postgres::Error> {
@@ -361,33 +342,99 @@ fn query_result(
     Ok(PgResult { columns, rows })
 }
 
-/// Connect using an exact UTF-8 `PostgreSQL` connection string.
-///
-/// # Safety
-/// `connstr` must be a managed Hew string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_pg_connect(connstr: *const HewString) -> i64 {
-    clear_error();
-    let connstr = unsafe { string_as_str(connstr) };
-    match postgres::Client::connect(connstr, postgres::NoTls) {
-        Ok(inner) => register(
-            &CONNECTIONS,
-            &NEXT_CONNECTION,
-            Mutex::new(PgConnection { inner }),
-            "connection",
-        ),
-        Err(error) => {
-            set_error(
-                ErrorKind::Connect,
-                format!("PostgreSQL connection failed: {}", error_text(&error)),
-            );
-            0
-        }
+#[derive(Debug)]
+#[repr(C)]
+pub struct NativeReply {
+    kind: i32,
+    message: *mut HewString,
+    value: i64,
+}
+
+// Capture the diagnostic on the same thread as the driver call.
+fn reply(value: i64) -> NativeReply {
+    NativeReply {
+        kind: hew_pg_last_error_kind(),
+        message: hew_pg_last_error(),
+        value,
     }
 }
 
+struct Session {
+    inner: postgres::Client,
+    pending: i64,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        hew_pg_result_free(self.pending);
+        OPEN.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub struct PostgresConnection {
+    session: hew_ecosystem_db_sql::SessionSlot<Session>,
+    interrupt: std::sync::OnceLock<postgres::CancelToken>,
+    cancel: hew_ecosystem_db_sql::Cancellation,
+}
+
+impl std::fmt::Debug for PostgresConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PostgresConnection").finish_non_exhaustive()
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn hew_pg_connect() -> Box<PostgresConnection> {
+    Box::default()
+}
+
+/// # Safety
+/// The actor supplies a live managed string and a fresh connection.
+#[no_mangle]
+pub unsafe extern "C" fn hew_pg_open(
+    conn: &PostgresConnection,
+    connstr: *const HewString,
+) -> NativeReply {
+    clear_error();
+    let connstr = unsafe { string_as_str(connstr) };
+    match postgres::Client::connect(connstr, postgres::NoTls) {
+        Ok(inner) => {
+            let _ = conn.interrupt.set(inner.cancel_token());
+            OPEN.fetch_add(1, Ordering::Relaxed);
+            *conn.session.lock() = Some(Session { inner, pending: 0 });
+        }
+        Err(error) => set_error(
+            ErrorKind::Connect,
+            format!("PostgreSQL connection failed: {}", error_text(&error)),
+        ),
+    }
+    reply(0)
+}
+
+#[no_mangle]
+pub extern "C" fn db_pg_interrupt(conn: &PostgresConnection) {
+    if let Some(token) = conn.interrupt.get().cloned() {
+        conn.cancel.request(move || {
+            let _ = token.cancel_query(postgres::NoTls);
+        });
+    }
+}
+
+fn run(conn: &PostgresConnection, operation: impl FnOnce(&mut Session) -> i64) -> NativeReply {
+    let mut guard = conn.session.lock();
+    let Some(session) = guard.as_mut() else {
+        set_error(ErrorKind::Closed, "PostgreSQL connection is closed");
+        return reply(0);
+    };
+    // A deadline can discard a successful reply before NativeResult exists.
+    // Its monotonic key is safe to retire again after a normal close.
+    hew_pg_result_free(std::mem::take(&mut session.pending));
+    reply(conn.cancel.run(|| operation(session)))
+}
+
 unsafe fn execute_impl(
-    handle: i64,
+    connection: &mut Session,
     sql: *const HewString,
     params: Option<*const BytesTriple>,
 ) -> i64 {
@@ -407,16 +454,6 @@ unsafe fn execute_impl(
         .iter()
         .map(|value| value as &(dyn postgres::types::ToSql + Sync))
         .collect::<Vec<_>>();
-    let Some(connection) = connection(handle) else {
-        return 0;
-    };
-    let Ok(mut connection) = connection.lock() else {
-        set_error(
-            ErrorKind::Internal,
-            "PostgreSQL connection lock is unavailable",
-        );
-        return 0;
-    };
     let parameter_types = parameter_values
         .iter()
         .map(PgParam::sql_type)
@@ -446,30 +483,8 @@ unsafe fn execute_impl(
     }
 }
 
-/// Execute SQL.
-///
-/// # Safety
-/// `sql` must be a managed Hew string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_pg_execute(handle: i64, sql: *const HewString) -> i64 {
-    unsafe { execute_impl(handle, sql, None) }
-}
-
-/// Execute parameterized SQL.
-///
-/// # Safety
-/// The SQL string must be a managed Hew string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_pg_execute_params(
-    handle: i64,
-    sql: *const HewString,
-    params: *const BytesTriple,
-) -> i64 {
-    unsafe { execute_impl(handle, sql, Some(params)) }
-}
-
 unsafe fn query_impl(
-    handle: i64,
+    connection: &mut Session,
     sql: *const HewString,
     params: Option<*const BytesTriple>,
 ) -> i64 {
@@ -485,18 +500,11 @@ unsafe fn query_impl(
     } else {
         Vec::new()
     };
-    let Some(connection) = connection(handle) else {
-        return 0;
-    };
-    let Ok(mut connection) = connection.lock() else {
-        set_error(
-            ErrorKind::Internal,
-            "PostgreSQL connection lock is unavailable",
-        );
-        return 0;
-    };
-    match query_result(&mut connection, sql, parameter_values.as_slice()) {
-        Ok(value) => register(&RESULTS, &NEXT_RESULT, value, "query result"),
+    match query_result(connection, sql, parameter_values.as_slice()) {
+        Ok(value) => {
+            connection.pending = register(&RESULTS, &NEXT_RESULT, value, "query result");
+            connection.pending
+        }
         Err(error) => {
             set_error(
                 ErrorKind::Query,
@@ -507,26 +515,50 @@ unsafe fn query_impl(
     }
 }
 
-/// Query SQL.
-///
 /// # Safety
-/// `sql` must be a managed Hew string.
+/// The SQL string and any parameter bytes are borrowed for this call.
 #[no_mangle]
-pub unsafe extern "C" fn hew_pg_query(handle: i64, sql: *const HewString) -> i64 {
-    unsafe { query_impl(handle, sql, None) }
+pub unsafe extern "C" fn hew_pg_execute(
+    conn: &PostgresConnection,
+    sql: *const HewString,
+) -> NativeReply {
+    run(conn, |session| unsafe { execute_impl(session, sql, None) })
 }
 
-/// Query parameterized SQL.
-///
 /// # Safety
-/// The SQL string must be a managed Hew string.
+/// The SQL string and any parameter bytes are borrowed for this call.
 #[no_mangle]
-pub unsafe extern "C" fn hew_pg_query_params(
-    handle: i64,
+pub unsafe extern "C" fn hew_pg_execute_params(
+    conn: &PostgresConnection,
     sql: *const HewString,
     params: *const BytesTriple,
-) -> i64 {
-    unsafe { query_impl(handle, sql, Some(params)) }
+) -> NativeReply {
+    run(conn, |session| unsafe {
+        execute_impl(session, sql, Some(params))
+    })
+}
+
+/// # Safety
+/// The SQL string and any parameter bytes are borrowed for this call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_pg_query(
+    conn: &PostgresConnection,
+    sql: *const HewString,
+) -> NativeReply {
+    run(conn, |session| unsafe { query_impl(session, sql, None) })
+}
+
+/// # Safety
+/// The SQL string and any parameter bytes are borrowed for this call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_pg_query_params(
+    conn: &PostgresConnection,
+    sql: *const HewString,
+    params: *const BytesTriple,
+) -> NativeReply {
+    run(conn, |session| unsafe {
+        query_impl(session, sql, Some(params))
+    })
 }
 
 #[no_mangle]
@@ -634,23 +666,26 @@ pub extern "C" fn hew_pg_result_cell(handle: i64, row: i64, column: i64) -> Byte
 
 #[no_mangle]
 pub extern "C" fn hew_pg_result_free(handle: i64) {
+    if handle == 0 {
+        return;
+    }
     unregister(&RESULTS, handle);
 }
 
 #[no_mangle]
-pub extern "C" fn hew_pg_close(handle: i64) {
-    unregister(&CONNECTIONS, handle);
+pub extern "C" fn hew_pg_disconnect(conn: &PostgresConnection) -> i32 {
+    conn.session.lock().take();
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn hew_pg_close(conn: Box<PostgresConnection>) {
+    drop(conn);
 }
 
 #[no_mangle]
 pub extern "C" fn hew_pg_connection_count() -> i64 {
-    let Ok(values) = CONNECTIONS.lock() else {
-        std::process::abort();
-    };
-    let Ok(count) = i64::try_from(values.len()) else {
-        std::process::abort();
-    };
-    count
+    OPEN.load(Ordering::Relaxed)
 }
 
 #[no_mangle]
@@ -666,6 +701,14 @@ pub extern "C" fn hew_pg_last_error() -> *mut HewString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl NativeReply {
+        fn into_value(self) -> i64 {
+            assert_eq!(self.kind, hew_pg_last_error_kind());
+            unsafe { string_release(self.message) };
+            self.value
+        }
+    }
 
     fn last_error_message() -> String {
         let message = hew_pg_last_error();
@@ -683,9 +726,12 @@ mod tests {
     }
 
     #[test]
-    fn invalid_handles_fail_closed_with_typed_error() {
+    fn unopened_connection_and_stale_result_fail_closed_with_typed_error() {
         let sql = string_from_str("SELECT 1");
-        assert_eq!(unsafe { hew_pg_execute(987_654, sql) }, 0);
+        assert_eq!(
+            unsafe { hew_pg_execute(&hew_pg_connect(), sql) }.into_value(),
+            0
+        );
         unsafe { string_release(sql) };
         assert_eq!(hew_pg_last_error_kind(), ErrorKind::Closed as i32);
         assert!(last_error_message().contains("is closed"));
@@ -711,12 +757,13 @@ mod tests {
             "host=127.0.0.1 port=5432 user=hew password=hew dbname=hew_test".to_owned()
         });
         let connstr = string_from_str(&connstr);
-        let handle = unsafe { hew_pg_connect(connstr) };
+        let handle = hew_pg_connect();
+        unsafe { hew_pg_open(&handle, connstr) }.into_value();
         unsafe { string_release(connstr) };
-        assert!(handle > 0, "{}", last_error_message());
+        assert!(handle.session.lock().is_some(), "{}", last_error_message());
         let sql =
             string_from_str("SELECT ''::text AS empty, NULL::text AS missing, 41::bigint AS count");
-        let result = unsafe { hew_pg_query(handle, sql) };
+        let result = unsafe { hew_pg_query(&handle, sql) }.into_value();
         unsafe { string_release(sql) };
         assert!(result > 0, "{}", last_error_message());
         assert_eq!(hew_pg_result_rows(result), 1);
@@ -727,10 +774,11 @@ mod tests {
         hew_pg_result_free(result);
 
         let sql = string_from_str("SELECT 'Répertoire des requêtes traitées — 雪'::bigint");
-        assert_eq!(unsafe { hew_pg_query(handle, sql) }, 0);
+        assert_eq!(unsafe { hew_pg_query(&handle, sql) }.into_value(), 0);
         unsafe { string_release(sql) };
         assert_eq!(hew_pg_last_error_kind(), ErrorKind::Query as i32);
         assert!(last_error_message().contains("Répertoire des requêtes traitées — 雪"));
+        hew_pg_disconnect(&handle);
         hew_pg_close(handle);
     }
 }

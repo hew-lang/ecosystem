@@ -45,16 +45,16 @@ printed value when the output is the point. Tests in `tests/` are `#[test]`
 functions too, marked `#[real_time]` when they reach the package's native
 code.
 
-A fallible `receive fn` declares its failure with `-> T fails E`, not
-`-> Result<T, E>`, so a caller gets one `Result<T, ActorError<E>>` rather than a
-`Result` inside a `Result`. Match it in this order — the same shape in every
-example here:
+Declare a fallible `receive fn` with `-> T fails E`. The caller gets one
+`Result<T, ActorError<E, Req>>`. Let the compiler infer the request type
+at the call site. A helper that accepts replies from different handlers
+takes a type parameter `Req`. Match the reply in this order.
 
 ```hew
 match conn.del(key) {
     .Ok(removed) => println(f"removed {removed}"),
     .Err(.Failed(error)) => println(redis.error_message(error)),
-    .Err(_) => println("the actor stopped before replying"),
+    .Err(_) => println("the actor did not reply"),
 }
 ```
 

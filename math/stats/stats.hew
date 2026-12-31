@@ -46,6 +46,14 @@ pub enum StatsError {
     ZeroVariance(string) @3;
 }
 
+impl Display for StatsError {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for StatsError {}
+
 /// Return the diagnostic carried by a `StatsError`.
 pub fn error_message(error: StatsError) -> string {
     match error {
@@ -401,7 +409,7 @@ pub fn running_new() -> Running {
     Running { n: 0, mean_val: 0.0, m2: 0.0, min_val: 0.0, max_val: 0.0 }
 }
 
-trait RunningMethods {
+pub trait RunningMethods {
     /// Add a data point using Welford's online algorithm.
     /// Returns the updated accumulator (structs are value types).
     fn push(self, x: f64) -> Running;
@@ -666,4 +674,16 @@ fn running_accumulator_returns_values_after_push() {
     assert(expect_value(running.std_dev()) > 0.8);
     assert(expect_value(std_dev(v5(1.0, 2.0, 3.0, 4.0, 5.0))) > 1.4);
     assert(expect_value(std_dev_sample(v5(1.0, 2.0, 3.0, 4.0, 5.0))) > 1.5);
+}
+
+fn mean_of_nothing() -> f64 fails dyn Error {
+    mean(Vec.new())?
+}
+
+#[test]
+fn a_failure_propagates_as_any_error() {
+    match mean_of_nothing() {
+        .Ok(_) => panic("an empty dataset has no mean"),
+        .Err(error) => assert(f"{error}" == "insufficient data: 0 observations"),
+    }
 }

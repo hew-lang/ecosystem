@@ -28,7 +28,11 @@ HEW ?= $(HEW_BIN)
 # HEW_MQTT_PORT for both `docker compose up` and make to use another port.
 HEW_MQTT_PORT ?= $(shell sed -n 's/.*HEW_MQTT_PORT:-\([0-9]*\)}.*/\1/p' docker-compose.yml)
 export HEW_MQTT_PORT
-# Where publish credentials come from: `credentials` (hew login and hew key
+
+# The S3 test endpoint's host port, read from docker-compose.yml the same way.
+HEW_S3_PORT ?= $(shell sed -n 's/.*HEW_S3_PORT:-\([0-9]*\)}.*/\1/p' docker-compose.yml)
+export HEW_S3_PORT
+# Where publish credentials come from: `credentials` (hew pkg login and hew pkg key
 # generate) or `github-actions` (trusted publishing from publish.yml).
 PUBLISH_AUTH ?= credentials
 # Optional archives matched to their source packages by the publisher.
@@ -43,7 +47,7 @@ HEW_SOURCES = $(shell git ls-files '*.hew')
 PACKAGES := $(filter-out hew/%,$(patsubst %/hew.toml,%,$(wildcard */hew.toml */*/hew.toml)))
 # Packages whose native crates link system libraries beyond the base image.
 NATIVE_PACKAGES := image/magick
-# Packages that depend on another member. `hew install` links that member into
+# Packages that depend on another member. `hew pkg install` links that member into
 # the package's .hew/packages, following the tracked hew.lock.
 LOCKED_PACKAGES := $(filter-out hew/%,$(patsubst %/hew.lock,%,$(wildcard */hew.lock */*/hew.lock)))
 
@@ -55,7 +59,7 @@ lint:
 
 deps:
 	for package in $(LOCKED_PACKAGES); do \
-		(cd "$$package" && "$(HEW)" install --locked); \
+		(cd "$$package" && "$(HEW)" pkg install --locked); \
 	done
 
 # `hew check` takes one input, so every source is checked in turn and every
@@ -78,8 +82,13 @@ test: deps
 test-native: deps
 	"$(HEW)" test $(NATIVE_PACKAGES)
 
+# Select individual native crates for a service-specific run. CI runs all.
 test-crates:
-	cargo test --locked --workspace --all-features
+	cargo test --locked $(if $(CRATES),$(addprefix -p ,$(CRATES)),--workspace) --all-features
+
+.PHONY: test-driver-controls
+test-driver-controls:
+	HEW="$(HEW)" HEW_WORKERS=1 python3 scripts/test-driver-controls.py
 
 # Builds hew at the pinned revision from the checkout named by HEW_SOURCE.
 # HEW_SOURCE must already be at HEW_REVISION: this target never moves someone
@@ -106,10 +115,10 @@ toolchain:
 # Validation, checking, packing and the registry query happen offline or
 # read-only; nothing uploads.
 publish-check:
-	"$(HEW)" publish --workspace --dry-run $(foreach archive,$(NATIVE_ARCHIVES),--native-archive "$(archive)")
+	"$(HEW)" pkg publish --workspace --dry-run $(foreach archive,$(NATIVE_ARCHIVES),--native-archive "$(archive)")
 
 publish:
-	"$(HEW)" publish --workspace --auth $(PUBLISH_AUTH) $(foreach archive,$(NATIVE_ARCHIVES),--native-archive "$(archive)")
+	"$(HEW)" pkg publish --workspace --auth $(PUBLISH_AUTH) $(foreach archive,$(NATIVE_ARCHIVES),--native-archive "$(archive)")
 
 # hew builds from the packed source and records that source checksum, the
 # compiler/runtime identity and the target inside the archive.
@@ -117,7 +126,7 @@ native-sqlite:
 	archive="$(NATIVE_SQLITE_ARCHIVE)"; \
 	case "$$archive" in /*) ;; *) archive="$(CURDIR)/$$archive" ;; esac; \
 	mkdir -p "$$(dirname "$$archive")"; \
-	cd db/sqlite && "$(HEW)" native build \
+	cd db/sqlite && "$(HEW)" pkg native build \
 		--target x86_64-unknown-linux-gnu --output "$$archive"
 
 # Native attachment cohorts use an official SDK, never the source-built publisher.

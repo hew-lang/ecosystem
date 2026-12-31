@@ -2,7 +2,7 @@
 
 Actor-owned Prometheus counters, gauges, histograms, labels, and text export.
 Every registration, mutation and export handler declares `fails
-MetricsError`, so a call replies `Result<T, ActorError<MetricsError>>`: match
+MetricsError`, so a call replies `Result<T, ActorError<MetricsError, Req>>`: match
 `.Ok(value)`, `.Err(.Failed(error))` for a metrics error, and `.Err(_)` for a
 registry that could not answer. Registration replies the metric handle,
 `export` the text, and every mutation `()`. Stopping the actor releases its
@@ -24,11 +24,11 @@ fn export_requests() -> string {
             match registry.export() {
                 .Ok(text) => text,
                 .Err(.Failed(error)) => metrics.error_message(error),
-                .Err(_) => "metrics actor stopped before replying",
+                .Err(_) => "metrics actor did not reply",
             }
         }
         .Err(.Failed(error)) => metrics.error_message(error),
-        .Err(_) => "metrics actor stopped before replying",
+        .Err(_) => "metrics actor did not reply",
     };
     stop(registry);
     stopped(registry);

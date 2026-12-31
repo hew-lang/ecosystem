@@ -282,3 +282,29 @@ fn count_invalid_filter_returns_invalid_json() {
     stop(db);
     stopped(db);
 }
+
+#[test]
+#[real_time]
+fn deadline_waits_for_find_and_allows_reuse() {
+    let db = connect();
+    let collection = "deadline_find";
+    let filter = "{\"_id\":\"deadline\"}";
+    cleanup_fixture(db, collection, filter.clone());
+    insert_fixture(db, collection, filter.clone());
+    let start = instant.now();
+    match db.find_with_timeout(collection, "{\"_id\":\"deadline\",\"$where\":\"function() { sleep(600); return true; }\"}", 150ms) {
+        .Err(.Failed(.Timeout(message))) => assert(!message.is_empty()),
+        .Err(.Failed(error)) => panic(mongodb.error_message(error)),
+        _ => panic("expected the driver timeout"),
+    }
+    let elapsed = instant.now().duration_since(start);
+    println(f"mongodb deadline {elapsed.nanos()} ns");
+    assert(elapsed >= 550ms);
+    match db.find(collection, filter.clone()) {
+        .Ok(result) => assert(result.documents.len() == 1),
+        _ => panic("reuse after timeout failed"),
+    }
+    cleanup_fixture(db, collection, filter);
+    stop(db);
+    stopped(db);
+}

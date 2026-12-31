@@ -28,17 +28,17 @@ fn main() {
             match client.publish("hew/example", "hello from Hew", mqtt.QoS.AtLeastOnce, false) {
                 .Ok(()) => {}
                 .Err(.Failed(error)) => println(mqtt.error_message(error)),
-                .Err(_) => println("MQTT actor stopped before replying"),
+                .Err(_) => println("MQTT actor did not reply"),
             }
             match client.next_message(3000) {
                 .Ok(.Message(message)) => println(f"{message.topic}: {message.payload}"),
                 .Ok(.Missing) => println("no message arrived within 3 seconds"),
                 .Err(.Failed(error)) => println(mqtt.error_message(error)),
-                .Err(_) => println("MQTT actor stopped before replying"),
+                .Err(_) => println("MQTT actor did not reply"),
             }
         }
         .Err(.Failed(error)) => println(mqtt.error_message(error)),
-        .Err(_) => println("MQTT actor stopped before replying"),
+        .Err(_) => println("MQTT actor did not reply"),
     }
     stop(client);
     stopped(client);

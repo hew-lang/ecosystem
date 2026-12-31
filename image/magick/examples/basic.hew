@@ -18,7 +18,7 @@ fn main() {
     match written.format() {
         .Ok(value) => println(f"magick-example.png is {value}"),
         .Err(.Failed(error)) => println(magick.error_message(error)),
-        .Err(_) => println("image actor stopped before replying"),
+        .Err(_) => println("image actor did not reply"),
     }
     stop(written);
     stopped(written);

@@ -1,6 +1,6 @@
 import hew.queue.nats;
 
-import hew.queue.nats.{NatsError, Receive, ReplyTo, Subscription};
+import hew.queue.nats.{Subscription};
 
 extern "C" {
     fn hew_nats_connection_count() -> i64;

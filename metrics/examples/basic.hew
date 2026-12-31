@@ -14,11 +14,11 @@ fn export_requests() -> string {
             match registry.export() {
                 .Ok(text) => text,
                 .Err(.Failed(error)) => metrics.error_message(error),
-                .Err(_) => "metrics actor stopped before replying",
+                .Err(_) => "metrics actor did not reply",
             }
         }
         .Err(.Failed(error)) => metrics.error_message(error),
-        .Err(_) => "metrics actor stopped before replying",
+        .Err(_) => "metrics actor did not reply",
     };
     stop(registry);
     stopped(registry);

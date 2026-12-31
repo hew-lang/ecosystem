@@ -23,9 +23,9 @@ args=sys.argv[1:]
 with open(os.environ['FAKE_LOG'],'a') as log: log.write(json.dumps(args)+'\\n')
 if args==['--version']:
  print('hew '+os.environ.get('FAKE_VERSION','0.6.4'));sys.exit(0)
-if args==['publish','--dry-run'] and os.environ.get('FAKE_SOURCE_CHANGED'):
+if args==['pkg','publish','--dry-run'] and os.environ.get('FAKE_SOURCE_CHANGED'):
  sys.exit(1)
-if args==['install']:
+if args==['pkg','install']:
  if os.environ.get('FAKE_INSTALL_FAILED'):sys.exit(1)
  deps=tomllib.loads(pathlib.Path('hew.toml').read_text())['dependencies']
  text=''
@@ -41,7 +41,7 @@ if args and args[0]=='test':
  print(json.dumps({'event':'run_finished',**json.loads(os.environ.get('FAKE_SUMMARY','{"passed":1,"failed":0,"ignored":0}'))}))
  if os.environ.get('FAKE_TEST_FAILED_PACKAGE') in tomllib.loads(pathlib.Path('hew.toml').read_text())['dependencies']:
   sys.exit(1)
-if args[:2]==['native','build']:
+if args[:3]==['pkg','native','build']:
  if os.environ.get('RUSTUP_TOOLCHAIN') != '1.96.0':
   sys.exit('native build lost the checkout toolchain pin')
  if not pathlib.Path('verified-test-source').is_file():
@@ -116,7 +116,7 @@ class NativeRelease(unittest.TestCase):
         self.assertIn("examples/basic.hew", package["sources"])
         self.assertFalse(
             any(
-                args[:2] == ["native", "build"] or "--auth" in args
+                args[:3] == ["pkg", "native", "build"] or "--auth" in args
                 for args in self.calls()
             )
         )
@@ -162,7 +162,7 @@ class NativeRelease(unittest.TestCase):
         self.execute()
         self.assertFalse(
             any(
-                args[:2] == ["native", "build"] or "--auth" in args
+                args[:3] == ["pkg", "native", "build"] or "--auth" in args
                 for args in self.calls()
             )
         )
@@ -174,17 +174,19 @@ class NativeRelease(unittest.TestCase):
     def test_missing_attachment_builds_and_publishes_with_existing_cli(self):
         self.execute()
         calls = self.calls()
-        build = next(args for args in calls if args[:2] == ["native", "build"])
+        build = next(args for args in calls if args[:3] == ["pkg", "native", "build"])
         self.assertIn("x86_64-unknown-linux-gnu", build)
         publish = next(args for args in calls if "--auth" in args)
-        self.assertEqual(publish[:3], ["publish", "--auth", "github-actions"])
+        self.assertEqual(publish[:4], ["pkg", "publish", "--auth", "github-actions"])
         self.assertIn(build[-1], publish)
 
     def test_aarch64_uses_the_native_arm_runner_target(self):
         self.args.host = "aarch64"
         self.environment["FAKE_MACHINE"] = "aarch64"
         self.execute()
-        build = next(args for args in self.calls() if args[:2] == ["native", "build"])
+        build = next(
+            args for args in self.calls() if args[:3] == ["pkg", "native", "build"]
+        )
         self.assertIn("aarch64-unknown-linux-gnu", build)
 
     def test_build_only_has_no_publication_effect(self):
@@ -205,7 +207,7 @@ class NativeRelease(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     self.execute()
                 self.assertFalse(
-                    any(args[:2] == ["native", "build"] for args in self.calls())
+                    any(args[:3] == ["pkg", "native", "build"] for args in self.calls())
                 )
 
     def test_wrong_verified_identity_is_not_a_skip(self):
@@ -215,7 +217,9 @@ class NativeRelease(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "identity"):
             self.execute()
-        self.assertFalse(any(args[:2] == ["native", "build"] for args in self.calls()))
+        self.assertFalse(
+            any(args[:3] == ["pkg", "native", "build"] for args in self.calls())
+        )
 
 
 if __name__ == "__main__":

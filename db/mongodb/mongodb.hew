@@ -16,7 +16,7 @@
 //!     match db.insert_one("users", "{\"name\":\"Alice\"}") {
 //!         .Ok(id) => println(f"inserted {id}"),
 //!         .Err(.Failed(error)) => println(mongodb.error_message(error)),
-//!         .Err(_) => println("MongoDB actor stopped before replying"),
+//!         .Err(_) => println("MongoDB actor did not reply"),
 //!     }
 //!     stop(db);
 //!     stopped(db);
@@ -37,7 +37,16 @@ pub enum MongoError {
     Serialize(string) @3;
     /// The native layer rejected an invalid handle.
     Internal(string) @5;
+    Timeout(string) @6;
 }
+
+impl Display for MongoError {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for MongoError {}
 
 /// Return the diagnostic carried by a `MongoError`.
 pub fn error_message(error: MongoError) -> string {
@@ -47,6 +56,7 @@ pub fn error_message(error: MongoError) -> string {
         .Operation(message) => message,
         .Serialize(message) => message,
         .Internal(message) => message,
+        .Timeout(message) => message,
     }
 }
 
@@ -82,12 +92,39 @@ fn native_error_from(kind: i32, message: string) -> MongoError {
     }
 }
 
-/// The open native client, or the error recorded when connecting failed.
-fn connection_handle(handle: i64, error_kind: i32, error_message: string) -> i64 fails MongoError {
-    if handle == 0 {
-        return error native_error_from(error_kind, error_message);
+#[opaque]
+#[resource]
+type MongoConnection {
+}
+
+impl MongoConnection {
+    fn close(consume self) {
+        unsafe {
+            hew_mongodb_close(self);
+        }
     }
-    handle
+}
+
+// The native call and the resumed actor may run on different threads.
+type NativeReply {
+    kind: i32;
+    message: string;
+    value: i64;
+    data: bytes;
+}
+
+fn checked(reply: Result<NativeReply, OffloadError>) -> NativeReply fails MongoError {
+    match reply {
+        .Ok(result) => {
+            if result.kind != 0 {
+                return error native_error_from(result.kind, result.message);
+            }
+            result
+        }
+        .Err(.TimedOut) => return error .Timeout("MongoDB deadline expired"),
+        .Err(.Failed) => return error .Internal("MongoDB call could not run on the blocking pool"),
+        .Err(_) => return error .Internal("MongoDB call ended with an unrecognized offload error"),
+    }
 }
 
 #[resource]
@@ -105,61 +142,67 @@ impl NativeCursor {
     }
 }
 
-/// A MongoDB connection actor.
-///
-/// Construction pings the server using the URI's configured selection timeout,
-/// so an unreachable server is recorded as `MongoError.Connect` before the
-/// first operation. Calls are serialized through the mailbox. `close()`
-/// releases the native client, and the actor stop hook provides the same
-/// cleanup if the caller abandons it.
-pub actor Conn {
-    var handle: i64 = 0;
-    var connect_error_kind: i32 = 0;
-    var connect_error_message: string = "";
-
-    init(uri: string, database: string) {
-        handle = unsafe {
-            hew_mongodb_connect(uri, database)
-        };
-        if handle == 0 {
-            connect_error_kind = unsafe {
-                hew_mongodb_last_error_kind()
-            };
-            connect_error_message = "MongoDB connection failed";
-        }
-    }
-
-    /// Insert one JSON document and return its MongoDB `_id` representation.
-    receive fn insert_one(collection: string, document: string) -> string fails MongoError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let id_bytes = unsafe {
-            hew_mongodb_insert_one(connection, collection, document)
-        };
-        if unsafe {
-            hew_mongodb_last_status()
-        } != 0 {
-            return error native_error();
-        }
-        utf8.decode_lossy(id_bytes)
-    }
-
-    /// Find the first document matching a JSON filter.
-    receive fn find_one(collection: string, filter: string) -> DocumentLookup fails MongoError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
+fn collect_documents(cursor_handle: i64) -> QueryResult fails MongoError {
+    let cursor = NativeCursor { handle: cursor_handle };
+    var documents: Vec<string> = Vec.new();
+    loop {
         let document_bytes = unsafe {
-            hew_mongodb_find_one(connection, collection, filter)
+            hew_mongodb_cursor_next(cursor.handle)
         };
         if unsafe {
             hew_mongodb_last_status()
         } != 0 {
-            return error native_error();
+            let error = native_error();
+            cursor.close();
+            return error error;
         }
         if unsafe {
             hew_mongodb_last_value_present()
         } == 0 {
+            cursor.close();
+            return QueryResult { documents: documents };
+        }
+        documents.push(utf8.decode_lossy(document_bytes));
+    }
+}
+
+/// A MongoDB connection actor.
+///
+/// Construction pings the server using the URI's configured selection timeout,
+/// so an unreachable server is recorded as `MongoError.Connect` before the
+/// first operation. The actor releases its client on stop.
+pub actor Conn {
+    let conn: MongoConnection;
+    let ready: Result<NativeReply, MongoError>;
+
+    init(uri: string, database: string) {
+        conn = unsafe {
+            hew_mongodb_connect()
+        };
+        ready = checked(unsafe {
+            hew_mongodb_open(conn, uri, database)
+        });
+    }
+
+    /// Insert one JSON document and return its MongoDB `_id` representation.
+    receive fn insert_one(collection: string, document: string) -> string fails MongoError {
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_mongodb_insert_one(conn, collection, document)
+        })?;
+        utf8.decode_lossy(result.data)
+    }
+
+    /// Find the first document matching a JSON filter.
+    receive fn find_one(collection: string, filter: string) -> DocumentLookup fails MongoError {
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_mongodb_find_one(conn, collection, filter)
+        })?;
+        if result.value == 0 {
             DocumentLookup.Missing
         } else {
-            DocumentLookup.Found(utf8.decode_lossy(document_bytes))
+            DocumentLookup.Found(utf8.decode_lossy(result.data))
         }
     }
 
@@ -168,99 +211,76 @@ pub actor Conn {
     /// The private native cursor is a `#[resource]`; it closes before this
     /// method replies, including invalid-row and serialization error paths.
     receive fn find(collection: string, filter: string) -> QueryResult fails MongoError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let cursor_handle = unsafe {
-            hew_mongodb_find(connection, collection, filter)
-        };
-        if cursor_handle == 0 {
-            return error native_error();
-        }
-        let cursor = NativeCursor { handle: cursor_handle };
-        var documents: Vec<string> = Vec.new();
-        loop {
-            let document_bytes = unsafe {
-                hew_mongodb_cursor_next(cursor.handle)
-            };
-            if unsafe {
-                hew_mongodb_last_status()
-            } != 0 {
-                let error = native_error();
-                cursor.close();
-                return error error;
-            }
-            if unsafe {
-                hew_mongodb_last_value_present()
-            } == 0 {
-                cursor.close();
-                return QueryResult { documents: documents };
-            }
-            documents.push(utf8.decode_lossy(document_bytes));
-        }
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_mongodb_find(conn, collection, filter)
+        })?;
+        collect_documents(result.value)?
+    }
+
+    /// Limit the native query, including cursor reads.
+    receive fn find_with_timeout(collection: string, filter: string, budget: duration) -> QueryResult fails MongoError {
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_mongodb_find(conn, collection, filter, timeout: budget)
+        })?;
+        collect_documents(result.value)?
     }
 
     /// Update the first document matching a JSON filter.
     receive fn update_one(collection: string, filter: string, update: string) -> i64 fails MongoError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let modified = unsafe {
-            hew_mongodb_update_one(connection, collection, filter, update)
-        };
-        if unsafe {
-            hew_mongodb_last_status()
-        } != 0 {
-            return error native_error();
-        }
-        modified
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_mongodb_update_one(conn, collection, filter, update)
+        })?;
+        result.value
     }
 
     /// Delete the first document matching a JSON filter.
     receive fn delete_one(collection: string, filter: string) -> i64 fails MongoError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let deleted = unsafe {
-            hew_mongodb_delete_one(connection, collection, filter)
-        };
-        if unsafe {
-            hew_mongodb_last_status()
-        } != 0 {
-            return error native_error();
-        }
-        deleted
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_mongodb_delete_one(conn, collection, filter)
+        })?;
+        result.value
     }
 
     /// Count documents matching a JSON filter.
     receive fn count(collection: string, filter: string) -> i64 fails MongoError {
-        let connection = connection_handle(handle, connect_error_kind, connect_error_message.clone())?;
-        let count = unsafe {
-            hew_mongodb_count(connection, collection, filter)
-        };
-        if unsafe {
-            hew_mongodb_last_status()
-        } != 0 {
-            return error native_error();
-        }
-        count
+        let _ = ready?;
+        let result = checked(unsafe {
+            hew_mongodb_count(conn, collection, filter)
+        })?;
+        result.value
     }
 
-    /// Release the native client when the actor stops.
     #[on(stop)]
-    fn release_native_handle() {
-        if handle != 0 {
-            unsafe {
-                hew_mongodb_close(handle)
-            };
-            handle = 0;
-        }
+    fn disconnect() {
+        let _ = unsafe {
+            hew_mongodb_disconnect(conn)
+        };
     }
 }
 
 extern "C" {
-    fn hew_mongodb_connect(uri: string, database: string) -> i64;
-    fn hew_mongodb_close(conn: i64);
-    fn hew_mongodb_insert_one(conn: i64, collection: string, document: string) -> bytes;
-    fn hew_mongodb_find_one(conn: i64, collection: string, filter: string) -> bytes;
-    fn hew_mongodb_find(conn: i64, collection: string, filter: string) -> i64;
-    fn hew_mongodb_update_one(conn: i64, collection: string, filter: string, update: string) -> i64;
-    fn hew_mongodb_delete_one(conn: i64, collection: string, filter: string) -> i64;
-    fn hew_mongodb_count(conn: i64, collection: string, filter: string) -> i64;
+    fn hew_mongodb_connect() -> MongoConnection;
+    fn hew_mongodb_close(consume conn: MongoConnection);
+    #[blocking_on(conn)]
+    fn hew_mongodb_disconnect(conn: MongoConnection) -> i32;
+    #[blocking_on(conn)]
+    fn hew_mongodb_open(conn: MongoConnection, uri: string, database: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_mongodb_insert_one(conn: MongoConnection, collection: string, document: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_mongodb_find_one(conn: MongoConnection, collection: string, filter: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_mongodb_find(conn: MongoConnection, collection: string, filter: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_mongodb_update_one(conn: MongoConnection, collection: string, filter: string, update: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_mongodb_delete_one(conn: MongoConnection, collection: string, filter: string) -> NativeReply;
+    #[blocking_on(conn)]
+    fn hew_mongodb_count(conn: MongoConnection, collection: string, filter: string) -> NativeReply;
     fn hew_mongodb_cursor_next(cursor: i64) -> bytes;
     fn hew_mongodb_cursor_free(cursor: i64);
     fn hew_mongodb_last_error() -> string;

@@ -38,7 +38,7 @@ fn serve_one(server: http.Server) -> string {
                         outcome = http.error_message(error);
                     }
                     .Err(_) => {
-                        outcome = "HTTP server actor stopped before replying";
+                        outcome = "HTTP server actor did not reply";
                     }
                 }
                 served = true;
@@ -51,7 +51,7 @@ fn serve_one(server: http.Server) -> string {
                 served = true;
             }
             .Err(_) => {
-                outcome = "HTTP server actor stopped before replying";
+                outcome = "HTTP server actor did not reply";
                 served = true;
             }
         }

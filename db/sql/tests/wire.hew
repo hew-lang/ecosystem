@@ -59,7 +59,7 @@ fn null_and_empty_params_stay_distinct() {
                 _ => assert(false),
             }
             match values[2] {
-                .Bytes(data) => assert(data.len() == 0),
+                .Bytes(data) => assert(data.is_empty()),
                 _ => assert(false),
             }
             match values[3] {
@@ -89,7 +89,7 @@ fn query_results_keep_null_empty_and_binary_cells_apart() {
                 .Text(_) => assert(false),
             }
             match query.rows[0].values[1] {
-                .Text(value) => assert(value.len() == 0),
+                .Text(value) => assert(value.is_empty()),
                 .Null => assert(false),
             }
             match query.rows[1].values[0] {

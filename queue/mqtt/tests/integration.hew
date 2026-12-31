@@ -4,7 +4,7 @@ import std.string;
 
 import hew.queue.mqtt;
 
-import hew.queue.mqtt.{Options, Receive};
+import hew.queue.mqtt.{Options};
 
 extern "C" {
     fn hew_mqtt_connection_count() -> i64;

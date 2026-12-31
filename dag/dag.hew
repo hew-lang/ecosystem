@@ -135,6 +135,14 @@ pub enum DagError {
     Dispatch(i64) @5;
 }
 
+impl Display for DagError {
+    fn fmt(self) -> string {
+        describe(self)
+    }
+}
+
+impl Error for DagError {}
+
 /// A run failure that also reports how far the run got. Wrapping the `DagError`
 /// keeps the routing functions returning a `Result` whose `Err` is still
 /// inspectable for the node at which routing stopped (`-1` when the spec was

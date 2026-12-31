@@ -2,7 +2,7 @@
 
 [[package]]
 name = "hew.db.sql"
-requirement = "0.7.3"
-version = "0.7.3"
+requirement = "0.15.0"
+version = "0.15.0"
 source = "path"
 path = "../sql"

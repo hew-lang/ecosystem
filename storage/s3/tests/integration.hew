@@ -1,6 +1,8 @@
-// Needs a live S3-compatible endpoint (e.g. MinIO on 127.0.0.1:9000).
+// Needs a live S3-compatible endpoint: the MinIO service in docker-compose.yml,
+// on the host port `make test` exports as HEW_S3_PORT.
 
 import std.encoding.utf8;
+import std.os;
 
 import hew.storage.s3;
 
@@ -8,8 +10,16 @@ extern "C" {
     fn hew_s3_bucket_count() -> i64;
 }
 
+// The test endpoint's base URL. `make test` exports HEW_S3_PORT from docker-compose.yml.
+fn endpoint() -> string {
+    match os.env("HEW_S3_PORT") {
+        .Some(port) => f"http://127.0.0.1:{port}",
+        .None => panic("HEW_S3_PORT is unset; run the tests through make, which reads it from docker-compose.yml"),
+    }
+}
+
 fn store() -> s3.Bucket {
-    spawn s3.Bucket { options: s3.Options { endpoint: "http://127.0.0.1:9000", region: "us-east-1", bucket: "hew-test", access_key: "minioadmin", secret_key: "minioadmin" } }
+    spawn s3.Bucket { options: s3.Options { endpoint: endpoint(), region: "us-east-1", bucket: "hew-test", access_key: "minioadmin", secret_key: "minioadmin" } }
 }
 
 #[test]
@@ -104,7 +114,7 @@ fn get_missing_key_is_distinct_from_present() {
 #[test]
 #[real_time]
 fn bad_access_key_fails_typed() {
-    let client = spawn s3.Bucket { options: s3.Options { endpoint: "http://127.0.0.1:9000", region: "us-east-1", bucket: "hew-test", access_key: "not-the-real-key", secret_key: "not-the-real-secret" } };
+    let client = spawn s3.Bucket { options: s3.Options { endpoint: endpoint(), region: "us-east-1", bucket: "hew-test", access_key: "not-the-real-key", secret_key: "not-the-real-secret" } };
     match client.get("hew/integration.bin") {
         .Err(.Failed(error)) => assert(!s3.error_message(error).is_empty()),
         _ => assert(false),

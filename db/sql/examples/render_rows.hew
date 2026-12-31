@@ -17,7 +17,7 @@ fn render(result: QueryResult) -> string {
             match value {
                 .Null => cells.push("NULL"),
                 .Text(text) => {
-                    if text.len() == 0 {
+                    if text.is_empty() {
                         cells.push("''");
                     } else {
                         cells.push(utf8.decode_lossy(text));

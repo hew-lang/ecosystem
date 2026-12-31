@@ -83,7 +83,9 @@ services:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
     ports:
-      - "9000:9000"
+      # HEW_S3_PORT picks the host port; the Makefile reads this default
+      # and exports it to the tests.
+      - "${HEW_S3_PORT:-29000}:9000"
       - "9001:9001"
     healthcheck:
       test:
