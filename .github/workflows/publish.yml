@@ -9,6 +9,10 @@ on:
         description: Native package paths (space-separated), or all; empty publishes source only
         type: string
         required: false
+      compiler_package:
+        description: Also publish hew.compiler from the native SDK release (Hew 0.16.0 or later)
+        type: boolean
+        default: false
       native_qualify:
         description: Install signed native packages and execute maintained consumers without Rust
         type: boolean
@@ -104,13 +108,63 @@ jobs:
       - name: Publish new package versions
         run: make publish PUBLISH_AUTH=github-actions
 
+  # The version is the release's own, so publishing it again changes nothing.
+  compiler-package:
+    name: Publish hew.compiler
+    if: inputs.compiler_package && inputs.native_packages && (github.ref == 'refs/heads/main' || inputs.native_qualify)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: hew-lang/hew
+          ref: refs/tags/v${{ inputs.native_sdk_version }}
+          path: .tooling/hew
+          fetch-tags: true
+      - name: Download the official SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_VERSION: ${{ inputs.native_sdk_version }}
+          SDK_ARCH: linux-x86_64
+        run: |
+          set -euo pipefail
+          sdk_dir="$RUNNER_TEMP/official-sdk"
+          mkdir -p "$sdk_dir"
+          archive="hew-v$SDK_VERSION-$SDK_ARCH.tar.gz"
+          gh release download "v$SDK_VERSION" -R hew-lang/hew --pattern "$archive" --pattern "hew-v$SDK_VERSION-checksums.txt" --dir "$sdk_dir"
+          cd "$sdk_dir"
+          grep -F "  $archive" "hew-v$SDK_VERSION-checksums.txt" | sha256sum --check --strict -
+          printf 'NATIVE_SDK_CHECKSUM=%s\n' "$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          tar -xzf "$archive"
+          printf 'NATIVE_SDK_ROOT=%s/hew-v%s-%s\n' "$sdk_dir" "$SDK_VERSION" "$SDK_ARCH" >> "$GITHUB_ENV"
+      - name: Write the package
+        env:
+          NATIVE_SDK_VERSION: ${{ inputs.native_sdk_version }}
+        run: make compiler-package HEW_SOURCE="$PWD/.tooling/hew"
+      - name: Publish its source
+        if: ${{ !inputs.native_qualify }}
+        run: make compiler-publish PUBLISH_AUTH=github-actions
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: compiler-package
+          path: .tooling/compiler
+          include-hidden-files: true
+          if-no-files-found: error
+
   native-plan:
-    if: inputs.native_packages && (github.ref == 'refs/heads/main' || inputs.native_qualify)
+    needs: compiler-package
+    if: ${{ !cancelled() && !failure() && inputs.native_packages && (github.ref == 'refs/heads/main' || inputs.native_qualify) }}
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: inputs.compiler_package
+        with:
+          name: compiler-package
+          path: .tooling/compiler
       - id: plan
         env:
           NATIVE_PACKAGES: ${{ inputs.native_packages }}
@@ -127,6 +181,7 @@ jobs:
   native-publish:
     name: Native ${{ inputs.native_qualify && 'consumers' || 'attachments' }} (${{ matrix.host }})
     needs: native-plan
+    if: ${{ !cancelled() && needs.native-plan.result == 'success' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.native-plan.outputs.matrix) }}
@@ -137,6 +192,11 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.tooling/native-target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: inputs.compiler_package
+        with:
+          name: compiler-package
+          path: .tooling/compiler
       - name: Download the official SDK
         env:
           GH_TOKEN: ${{ github.token }}

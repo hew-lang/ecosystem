@@ -156,6 +156,21 @@ class NativeRelease(unittest.TestCase):
         self.assertIn("ImageMagick 7", release.SYSTEM["image/magick"])
         self.assertEqual(release.HOSTS["aarch64"]["runner"], "ubuntu-24.04-arm")
 
+    def test_a_written_compiler_package_joins_the_cohort(self):
+        self.assertNotIn(release.COMPILER, release.packages(self.root))
+        directory = self.root / release.COMPILER
+        (directory / "tests").mkdir(parents=True)
+        (directory / "tests/basic.hew").write_text("#[test] fn executes() {}\n")
+        (directory / "hew.toml").write_text(
+            '[package]\nname="hew.compiler"\nversion="0.6.4"\n'
+            '[native]\ncrate="."\n'
+        )
+        self.args.packages = release.COMPILER
+        self.execute()
+        self.assertTrue(any("--auth" in args for args in self.calls()))
+        self.environment["FAKE_EXISTING"] = "1"
+        self.assertTrue(self.execute("qualify"))
+
     def test_verified_existing_signed_attachment_skips_build_and_publish(self):
         self.args.packages = "all"
         self.environment["FAKE_EXISTING"] = "1"

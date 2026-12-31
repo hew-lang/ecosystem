@@ -11,6 +11,7 @@ workflow on `main`, setting:
 
 - `native_packages`: `all`, or package paths such as `net/http db/postgres`.
 - `native_hosts`: `both`, `x86_64`, or `aarch64`.
+- `compiler_package`: also publish `hew.compiler`; from Hew 0.16.0 on.
 - `native_sdk_version`: the exact official release, for example `0.15.0`.
 
 The native jobs use `ubuntu-24.04` and `ubuntu-24.04-arm`. They download the
@@ -31,6 +32,18 @@ Each host uploads its native archives and `receipt.json`, containing the SDK
 archive checksum and each verified, built or published disposition. Existing
 source publication and explicit publisher CLI overrides remain available when
 `native_packages` is empty.
+
+## The compiler package
+
+`hew.compiler` compiles Hew to WebAssembly inside a Hew program. Its source is
+`packages/hew/compiler` in the Hew repository, and each Hew release has its own
+version of it. With `compiler_package`, the workflow writes the package from the
+tag of `native_sdk_version`, takes the runtime module from that release's SDK,
+and publishes the source. The package is then one of the native cohort: `all`
+includes it, and by itself it is `.tooling/compiler`.
+
+Run the workflow for it by itself first. Its library is by far the largest that
+the registry takes, about 20 MB compressed.
 
 ## Package dispositions
 
