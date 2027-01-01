@@ -199,9 +199,8 @@ jobs:
           NATIVE_HOST: ${{ matrix.host }}
           NATIVE_OUTPUT: ${{ runner.temp }}/native-archives
           TMPDIR: ${{ runner.temp }}
-        run: |
-          python3 scripts/native-release.py qualify --packages "$NATIVE_COHORT" --host "$NATIVE_HOST" \
-            --sdk "$NATIVE_SDK_ROOT" --version "$NATIVE_SDK_VERSION" --output "$NATIVE_OUTPUT"
+        # make passes the services' ports to the tests.
+        run: make native-qualify
       - name: Stop integration services
         if: ${{ always() && inputs.native_qualify && runner.os == 'Linux' }}
         run: docker compose down

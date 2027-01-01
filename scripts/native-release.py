@@ -397,6 +397,13 @@ def qualify(args):
                     + "\n"
                 )
                 print(f"{path}: {result['state']} ({result['phase']})", flush=True)
+                if result["state"] == "failed":
+                    print(result.get("error", ""))
+                    for log in sorted(
+                        file for file in output.iterdir() if file.is_file()
+                    ):
+                        tail = log.read_text(errors="replace").splitlines()[-40:]
+                        print(f"--- {log.name}", *tail, sep="\n", flush=True)
     return all(result["state"] in {"passed", "linked"} for result in results)
 
 
