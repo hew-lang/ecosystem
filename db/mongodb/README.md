@@ -10,7 +10,7 @@ connection and query failures.
 import hew.db.mongodb;
 
 fn main() {
-    let db = spawn mongodb.Conn { uri: "mongodb://127.0.0.1:27017", database: "example" };
+    let db = spawn mongodb.Conn { uri: "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=2000", database: "example" };
     match db.insert_one("users", "{\"name\":\"Alice\",\"age\":30}") {
         .Ok(id) => println(f"inserted {id}"),
         .Err(.Failed(error)) => println(mongodb.error_message(error)),
@@ -34,10 +34,10 @@ it from the ecosystem checkout with a MongoDB server listening locally:
 hew run --pkg-path . db/mongodb/examples/basic.hew
 ```
 
-Construction performs a server ping. Add a bounded
-`serverSelectionTimeoutMS` URI option when the application needs a deadline
-shorter than the MongoDB driver's default. An unreachable server is preserved
-as `MongoError.Connect`; later calls do not disguise it as an empty result.
+Construction performs a server ping. The `serverSelectionTimeoutMS` URI option
+sets how long it waits for a server; without it, the MongoDB driver waits 30
+seconds. The example waits two. An unreachable server is preserved as
+`MongoError.Connect`; later calls do not disguise it as an empty result.
 The native package accepts direct `mongodb://` seed-list URIs; DNS SRV
 discovery through `mongodb+srv://` is not enabled in this portable static-link
 profile.
