@@ -10,7 +10,8 @@ sitting.
 ## Packages
 
 Every package uses a dotted name (`hew.math.stats`) and lives in the directory
-that matches it. Each package's source requires Hew 0.15.0 or later.
+that matches it. Each package's source requires Hew 0.15.0 or
+later, before 0.16.0.
 Prebuilt native libraries must match the compiler, runtime, target and
 package source. See the [toolchain guide](docs/toolchain.md#compatibility).
 Check a package's published versions with `hew pkg info <PACKAGE>`.
