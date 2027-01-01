@@ -14,10 +14,10 @@ on:
         type: boolean
         default: false
       native_hosts:
-        description: Linux native host cohort
+        description: Native host cohort
         type: choice
-        options: [both, x86_64, aarch64]
-        default: both
+        options: [all, linux, x86_64, aarch64, macos-aarch64, windows-x86_64]
+        default: all
       native_sdk_version:
         description: Exact official Hew SDK release for native attachments
         type: string
@@ -132,11 +132,23 @@ jobs:
       matrix: ${{ fromJSON(needs.native-plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
     env:
+      PYTHONUTF8: 1
+      # aws-lc-sys otherwise needs NASM on Windows.
+      AWS_LC_SYS_PREBUILT_NASM: 1
       CARGO_BUILD_JOBS: 2
       CARGO_TARGET_DIR: ${{ github.workspace }}/.tooling/native-target
     steps:
+      # Publishing compares the checkout with the published source byte for byte.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
       - name: Download the official SDK
         env:
           GH_TOKEN: ${{ github.token }}
@@ -147,20 +159,25 @@ jobs:
           sdk_dir="$RUNNER_TEMP/official-sdk"
           mkdir -p "$sdk_dir"
           archive="hew-v$SDK_VERSION-$SDK_ARCH.tar.gz"
+          [[ "$SDK_ARCH" != windows-* ]] || archive="${archive%.tar.gz}.zip"
           gh release download "v$SDK_VERSION" -R hew-lang/hew --pattern "$archive" --pattern "hew-v$SDK_VERSION-checksums.txt" --dir "$sdk_dir"
           cd "$sdk_dir"
-          grep -F "  $archive" "hew-v$SDK_VERSION-checksums.txt" | sha256sum --check --strict -
-          printf 'NATIVE_SDK_CHECKSUM=%s\n' "$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_ENV"
-          tar -xzf "$archive"
+          checksum="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$archive")"
+          grep -qxF "$checksum  $archive" "hew-v$SDK_VERSION-checksums.txt"
+          printf 'NATIVE_SDK_CHECKSUM=%s\n' "$checksum" >> "$GITHUB_ENV"
+          case "$archive" in
+            *.zip) python3 -m zipfile -e "$archive" . ;;
+            *) tar -xzf "$archive" ;;
+          esac
           printf 'NATIVE_SDK_ROOT=%s/hew-v%s-%s\n' "$sdk_dir" "$SDK_VERSION" "$SDK_ARCH" >> "$GITHUB_ENV"
       - name: Install the pinned Rust toolchain
         if: ${{ !inputs.native_qualify }}
         run: rustup toolchain install
       - name: Install native consumer system libraries
-        if: inputs.native_qualify
+        if: inputs.native_qualify && runner.os == 'Linux'
         run: bash scripts/setup-native-system-deps.sh magick
       - name: Start integration services
-        if: inputs.native_qualify
+        if: inputs.native_qualify && runner.os == 'Linux'
         run: docker compose up --detach --wait
       - name: Verify existing attachments and publish missing native packages
         if: ${{ !inputs.native_qualify }}
@@ -170,7 +187,10 @@ jobs:
           NATIVE_HOST: ${{ matrix.host }}
           NATIVE_OUTPUT: ${{ runner.temp }}/native-archives
           TMPDIR: ${{ runner.temp }}
-        run: make native-publish NATIVE_RELEASE_ARGS=--install-system-deps
+        run: |
+          python3 scripts/native-release.py batch --packages "$NATIVE_COHORT" --host "$NATIVE_HOST" \
+            --sdk "$NATIVE_SDK_ROOT" --version "$NATIVE_SDK_VERSION" --output "$NATIVE_OUTPUT" \
+            --install-system-deps --publish
       - name: Execute signed native package consumers without Rust
         if: inputs.native_qualify
         env:
@@ -179,9 +199,10 @@ jobs:
           NATIVE_HOST: ${{ matrix.host }}
           NATIVE_OUTPUT: ${{ runner.temp }}/native-archives
           TMPDIR: ${{ runner.temp }}
+        # make passes the services' ports to the tests.
         run: make native-qualify
       - name: Stop integration services
-        if: ${{ always() && inputs.native_qualify }}
+        if: ${{ always() && inputs.native_qualify && runner.os == 'Linux' }}
         run: docker compose down
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

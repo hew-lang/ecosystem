@@ -91,7 +91,11 @@ class NativeRelease(unittest.TestCase):
                 "machine",
                 return_value=self.environment.get("FAKE_MACHINE", "x86_64"),
             ),
-            patch.object(release.platform, "system", return_value="Linux"),
+            patch.object(
+                release.platform,
+                "system",
+                return_value=self.environment.get("FAKE_SYSTEM", "Linux"),
+            ),
         ):
             return getattr(release, command)(self.args)
 
@@ -188,6 +192,35 @@ class NativeRelease(unittest.TestCase):
             args for args in self.calls() if args[:3] == ["pkg", "native", "build"]
         )
         self.assertIn("aarch64-unknown-linux-gnu", build)
+
+    def test_macos_builds_natively_and_leaves_out_system_libraries(self):
+        self.args.host, self.args.packages = "macos-aarch64", "all"
+        self.environment |= {"FAKE_MACHINE": "arm64", "FAKE_SYSTEM": "Darwin"}
+        self.execute()
+        builds = [a for a in self.calls() if a[:3] == ["pkg", "native", "build"]]
+        self.assertEqual(len(builds), 1)
+        self.assertIn("aarch64-apple-darwin", builds[0])
+
+    def test_wrong_system_refuses_to_build(self):
+        self.args.host = "aarch64"
+        self.environment |= {"FAKE_MACHINE": "aarch64", "FAKE_SYSTEM": "Darwin"}
+        with self.assertRaisesRegex(ValueError, "selected host"):
+            self.execute()
+
+    def test_service_packages_only_link_where_no_service_runs(self):
+        self.prepare_consumers()
+        self.args.host = "macos-aarch64"
+        self.environment |= {
+            "FAKE_MACHINE": "arm64",
+            "FAKE_SYSTEM": "Darwin",
+            "FAKE_TARGET": "aarch64-apple-darwin",
+        }
+        with patch.object(release, "SERVICES", {"net/http"}):
+            self.assertTrue(self.execute("qualify"))
+        receipt = json.loads((self.args.output / "receipt.json").read_text())
+        self.assertEqual(receipt["packages"][0]["state"], "linked")
+        self.assertTrue(any(args[0] == "build" for args in self.calls()))
+        self.assertFalse(any(args[0] == "test" for args in self.calls()))
 
     def test_build_only_has_no_publication_effect(self):
         self.args.publish = False
