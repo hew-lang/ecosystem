@@ -18,15 +18,40 @@ HOSTS = {
         "runner": "ubuntu-24.04",
         "target": "x86_64-unknown-linux-gnu",
         "archive": "linux-x86_64",
+        "system": "Linux",
     },
     "aarch64": {
         "runner": "ubuntu-24.04-arm",
         "target": "aarch64-unknown-linux-gnu",
         "archive": "linux-aarch64",
+        "system": "Linux",
+    },
+    "macos-aarch64": {
+        "runner": "macos-15",
+        "target": "aarch64-apple-darwin",
+        "archive": "darwin-aarch64",
+        "system": "Darwin",
+    },
+    "windows-x86_64": {
+        "runner": "windows-2022",
+        "target": "x86_64-pc-windows-msvc",
+        "archive": "windows-x86_64",
+        "system": "Windows",
     },
 }
 SYSTEM = {
     "image/magick": "ImageMagick 7 (MagickWand), its delegates and development headers",
+}
+# Packages whose tests and examples need a server from docker-compose.yml, which
+# only the Linux runners can start.
+SERVICES = {
+    "db/mongodb",
+    "db/mysql",
+    "db/postgres",
+    "db/redis",
+    "queue/mqtt",
+    "queue/nats",
+    "storage/s3",
 }
 
 
@@ -58,18 +83,20 @@ def run(args, **kwargs):
 
 def cohort_context(args):
     sdk = args.sdk.resolve()
-    hew = sdk / "bin/hew"
+    host = HOSTS[args.host]
+    hew = sdk / ("bin/hew.exe" if host["system"] == "Windows" else "bin/hew")
     version = subprocess.check_output([str(hew), "--version"], text=True).strip()
     if version != f"hew {args.version}":
         raise ValueError(
             f"Official SDK version mismatch: expected hew {args.version}, got {version}"
         )
-    machine = {"arm64": "aarch64", "amd64": "x86_64"}.get(
-        platform.machine(), platform.machine()
-    )
-    if platform.system() != "Linux" or machine != args.host:
-        raise ValueError("Native releases must build on their selected Linux host")
+    machine = platform.machine().lower()
+    machine = {"arm64": "aarch64", "amd64": "x86_64"}.get(machine, machine)
+    if platform.system() != host["system"] or machine != host["target"].split("-")[0]:
+        raise ValueError("Native releases must build on their selected host")
     available = packages()
+    if host["system"] != "Linux":
+        available = {path: available[path] for path in available if path not in SYSTEM}
     cohort = selected(args.packages, available)
     return hew, available, cohort
 
@@ -134,7 +161,16 @@ def batch(args):
                     {"package": path, "state": "verified-existing", "native": native[0]}
                 )
                 continue
-            if args.install_system_deps:
+            archive = (
+                args.output.resolve()
+                / f"{package['name']}-{args.version}-{args.host}.tar.zst"
+            )
+            prepared = args.archives and args.archives.resolve() / archive.name
+            if prepared and not prepared.is_file():
+                raise ValueError(f"No prepared native archive for {path}")
+            if prepared:
+                shutil.copyfile(prepared, archive)
+            elif args.install_system_deps and HOSTS[args.host]["system"] == "Linux":
                 kind = "magick" if path == "image/magick" else "base"
                 if kind not in dependencies:
                     run(["bash", ROOT / "scripts/setup-native-system-deps.sh", kind])
@@ -142,27 +178,26 @@ def batch(args):
                     dependencies.add("base")
             elif path in SYSTEM:
                 run(["pkg-config", "--atleast-version=7", "MagickWand"])
-            archive = (
-                args.output.resolve()
-                / f"{package['name']}-{args.version}-{args.host}.tar.zst"
-            )
-            run(
-                [
-                    hew,
-                    "pkg",
-                    "native",
-                    "build",
-                    "--target",
-                    HOSTS[args.host]["target"],
-                    "--output",
-                    archive,
-                ],
-                # Native descriptors bind to the original registry archive. Its
-                # compressed bytes need not match a fresh pack of the same tree.
-                cwd=project.joinpath(".hew", "packages", *package["name"].split(".")),
-                env=os.environ | {"RUSTUP_TOOLCHAIN": rust_channel},
-            )
-            state = "built"
+            if not prepared:
+                run(
+                    [
+                        hew,
+                        "pkg",
+                        "native",
+                        "build",
+                        "--target",
+                        HOSTS[args.host]["target"],
+                        "--output",
+                        archive,
+                    ],
+                    # Native descriptors bind to the original registry archive. Its
+                    # compressed bytes need not match a fresh pack of the same tree.
+                    cwd=project.joinpath(
+                        ".hew", "packages", *package["name"].split(".")
+                    ),
+                    env=os.environ | {"RUSTUP_TOOLCHAIN": rust_channel},
+                )
+            state = "prepared" if prepared else "built"
             if args.publish:
                 run(
                     [
@@ -188,6 +223,31 @@ def batch(args):
             )
 
 
+def consumer_path(host):
+    """The caller's tools without Cargo and rustc."""
+    if HOSTS[host]["system"] != "Windows":
+        return "/usr/bin:/bin"
+    return os.pathsep.join(
+        entry
+        for entry in os.environ["PATH"].split(os.pathsep)
+        if not any(shutil.which(tool, path=entry) for tool in ("cargo", "rustc"))
+    )
+
+
+def link_examples(hew, project, environment, log):
+    """Build every example, which links the attachment, without running it."""
+    examples = sorted((project / "examples").rglob("*.hew"))
+    for example in examples:
+        run(
+            [hew, "build", example, "-o", project / "tmp" / "linked-example"],
+            cwd=project,
+            env=environment,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+    return len(examples)
+
+
 def qualify(args):
     hew, available, cohort = cohort_context(args)
     args.output.mkdir(parents=True, exist_ok=True)
@@ -203,9 +263,11 @@ def qualify(args):
             project = Path(temporary)
             (project / "tmp").mkdir()
             environment = os.environ | {
-                "PATH": "/usr/bin:/bin",
+                "PATH": consumer_path(args.host),
                 "HEW_HOME": str(project / "profile"),
                 "TMPDIR": str(project / "tmp"),
+                "TEMP": str(project / "tmp"),
+                "TMP": str(project / "tmp"),
             }
             for variable in ("CARGO", "RUSTC", "RUSTUP_TOOLCHAIN"):
                 environment.pop(variable, None)
@@ -267,6 +329,13 @@ def qualify(args):
                 if not paths:
                     raise ValueError("Package has no maintained tests or examples")
                 result["sources"] = sources
+                if path in SERVICES and HOSTS[args.host]["system"] != "Linux":
+                    result["phase"] = "link"
+                    with (output / "link.log").open("w") as log:
+                        result["linked"] = link_examples(hew, project, environment, log)
+                    if result["linked"]:
+                        result["state"] = "linked"
+                    continue
                 result["phase"] = "execution"
                 with (
                     (output / "tests.jsonl").open("w") as stdout,
@@ -320,22 +389,23 @@ def qualify(args):
                 StopIteration,
             ) as error:
                 result["error"] = str(error)
-        results.append(result)
-        (args.output / "receipt.json").write_text(
-            json.dumps(
-                {
-                    "sdk_version": args.version,
-                    "sdk_archive_sha256": os.environ.get("NATIVE_SDK_CHECKSUM"),
-                    "source_revision": os.environ.get("GITHUB_SHA"),
-                    "host": args.host,
-                    "packages": results,
-                },
-                indent=2,
-            )
-            + "\n"
-        )
-        print(f"{path}: {result['state']} ({result['phase']})", flush=True)
-    return all(result["state"] == "passed" for result in results)
+            finally:
+                results.append(result)
+                (args.output / "receipt.json").write_text(
+                    json.dumps(
+                        {
+                            "sdk_version": args.version,
+                            "sdk_archive_sha256": os.environ.get("NATIVE_SDK_CHECKSUM"),
+                            "source_revision": os.environ.get("GITHUB_SHA"),
+                            "host": args.host,
+                            "packages": results,
+                        },
+                        indent=2,
+                    )
+                    + "\n"
+                )
+                print(f"{path}: {result['state']} ({result['phase']})", flush=True)
+    return all(result["state"] in {"passed", "linked"} for result in results)
 
 
 def main():
@@ -343,7 +413,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     plan = sub.add_parser("plan")
     plan.add_argument("--packages", default="all")
-    plan.add_argument("--hosts", choices=[*HOSTS, "both"], default="both")
+    plan.add_argument("--hosts", choices=[*HOSTS, "linux", "all"], default="all")
     plan.add_argument("--github-output", type=Path)
     for command in ("batch", "qualify"):
         command_parser = sub.add_parser(command)
@@ -355,6 +425,11 @@ def main():
         if command == "batch":
             command_parser.add_argument("--publish", action="store_true")
             command_parser.add_argument("--install-system-deps", action="store_true")
+            command_parser.add_argument(
+                "--archives",
+                type=Path,
+                help="Use archives an earlier batch built, and build nothing",
+            )
     args = parser.parse_args()
     if args.command == "qualify":
         raise SystemExit(0 if qualify(args) else 1)
@@ -366,7 +441,9 @@ def main():
     matrix = {
         "include": [
             dict(host=host, **HOSTS[host])
-            for host in (HOSTS if args.hosts == "both" else [args.hosts])
+            for host in HOSTS
+            if args.hosts in {host, "all"}
+            or (args.hosts == "linux" and HOSTS[host]["system"] == "Linux")
         ]
     }
     print(

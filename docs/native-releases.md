@@ -1,7 +1,7 @@
 # Native release cohorts
 
 Native attachments are qualified for one Hew SDK version, Rust toolchain and
-Linux host. Source package versions change when their contents or compatibility
+host: Linux x86_64 and arm64, macOS arm64 and Windows x86_64. Source package versions change when their contents or compatibility
 range change. Each compiler release gets its own native attachment identity.
 The current source cohort supports the Hew range stated in the
 [README](../README.md#packages).
@@ -10,10 +10,23 @@ After the next official SDK is published, run the existing **Publish packages**
 workflow on `main`, setting:
 
 - `native_packages`: `all`, or package paths such as `net/http db/postgres`.
-- `native_hosts`: `both`, `x86_64`, or `aarch64`.
+- `native_hosts`: `all`, `linux`, `x86_64`, `aarch64`, `macos-aarch64` or
+  `windows-x86_64`.
 - `native_sdk_version`: the exact official release, for example `0.15.0`.
 
-The native jobs use `ubuntu-24.04` and `ubuntu-24.04-arm`. They download the
+Then run it again with `native_qualify` checked. It installs every package on a
+machine without Rust and runs its tests and examples. Only Linux runners have
+the database and queue servers, so on macOS and Windows the packages that need
+one are linked but not run.
+
+To have the archives ready when a release goes public, build them ahead from the
+dry run that hew's Release workflow makes of the release commit. Set
+`native_sdk_run` to that run's id; this publishes nothing. Once the release is
+public, run the workflow with `native_archives_run` set to the id of the run
+that built the archives. Build again if the release commit changes.
+
+The native jobs use `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` and
+`windows-2022`. They download the
 matching official SDK and verify its release checksum and reported version.
 The repository's pinned Rust toolchain must match the SDK runtime; `hew pkg native
 build` checks this before compilation. The SDK supplies the publisher CLI.
@@ -34,7 +47,8 @@ source publication and explicit publisher CLI overrides remain available when
 
 ## Package dispositions
 
-Both Linux hosts have an executable build path for every native manifest:
+The Linux hosts build every native package. macOS and Windows build all but
+`image/magick`, which needs the system's ImageMagick; its users compile it there.
 
 | Package path | Build and consumer prerequisites |
 | --- | --- |
@@ -60,7 +74,7 @@ consumer execution with the next SDK is a separate qualification result.
 ## Local preparation
 
 ```sh
-make native-plan NATIVE_COHORT=all NATIVE_HOST=both
+make native-plan NATIVE_COHORT=all NATIVE_HOST=all
 make test-native-release
 make native-build NATIVE_COHORT=net/http NATIVE_HOST=x86_64 \
   NATIVE_SDK_ROOT=/path/to/official/sdk NATIVE_SDK_VERSION=0.15.0
