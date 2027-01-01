@@ -231,7 +231,7 @@ def link_examples(hew, project, environment, log):
     examples = sorted((project / "examples").rglob("*.hew"))
     for example in examples:
         run(
-            [hew, "build", example, "-o", project / "tmp" / "linked-example"],
+            [hew, "build", "--link-lib", "secur32", example, "-o", project / "tmp" / "linked-example"],
             cwd=project,
             env=environment,
             stdout=log,
