@@ -188,7 +188,7 @@ jobs:
           ls -l
           printf 'NATIVE_SDK_CHECKSUM=%s\n' "$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$archive")" >> "$GITHUB_ENV"
           case "$archive" in
-            *.zip) unzip -q "$archive" ;;
+            *.zip) python3 -m zipfile -e "$archive" . ;;
             *) tar -xzf "$archive" ;;
           esac
           printf 'NATIVE_SDK_ROOT=%s/hew-v%s-%s\n' "$sdk_dir" "$SDK_VERSION" "$SDK_ARCH" >> "$GITHUB_ENV"
