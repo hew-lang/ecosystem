@@ -79,7 +79,6 @@ class NativeRelease(unittest.TestCase):
             output=self.root / "output",
             publish=True,
             install_system_deps=False,
-            archives=None,
         )
         self.environment = {"FAKE_LOG": str(self.log)}
 
@@ -207,19 +206,6 @@ class NativeRelease(unittest.TestCase):
         self.environment |= {"FAKE_MACHINE": "aarch64", "FAKE_SYSTEM": "Darwin"}
         with self.assertRaisesRegex(ValueError, "selected host"):
             self.execute()
-
-    def test_prepared_archives_are_published_without_a_build(self):
-        self.args.archives = self.root / "prepared"
-        self.args.archives.mkdir()
-        with self.assertRaisesRegex(ValueError, "No prepared"):
-            self.execute()
-        name = "hew.net.http-0.6.4-x86_64.tar.zst"
-        (self.args.archives / name).write_bytes(b"prepared")
-        self.execute()
-        self.assertEqual((self.args.output / name).read_bytes(), b"prepared")
-        calls = self.calls()
-        self.assertFalse(any(a[:3] == ["pkg", "native", "build"] for a in calls))
-        self.assertTrue(any("--native-archive" in a for a in calls))
 
     def test_service_packages_only_link_where_no_service_runs(self):
         self.prepare_consumers()

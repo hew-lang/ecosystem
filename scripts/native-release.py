@@ -161,16 +161,7 @@ def batch(args):
                     {"package": path, "state": "verified-existing", "native": native[0]}
                 )
                 continue
-            archive = (
-                args.output.resolve()
-                / f"{package['name']}-{args.version}-{args.host}.tar.zst"
-            )
-            prepared = args.archives and args.archives.resolve() / archive.name
-            if prepared and not prepared.is_file():
-                raise ValueError(f"No prepared native archive for {path}")
-            if prepared:
-                shutil.copyfile(prepared, archive)
-            elif args.install_system_deps and HOSTS[args.host]["system"] == "Linux":
+            if args.install_system_deps and HOSTS[args.host]["system"] == "Linux":
                 kind = "magick" if path == "image/magick" else "base"
                 if kind not in dependencies:
                     run(["bash", ROOT / "scripts/setup-native-system-deps.sh", kind])
@@ -178,26 +169,27 @@ def batch(args):
                     dependencies.add("base")
             elif path in SYSTEM:
                 run(["pkg-config", "--atleast-version=7", "MagickWand"])
-            if not prepared:
-                run(
-                    [
-                        hew,
-                        "pkg",
-                        "native",
-                        "build",
-                        "--target",
-                        HOSTS[args.host]["target"],
-                        "--output",
-                        archive,
-                    ],
-                    # Native descriptors bind to the original registry archive. Its
-                    # compressed bytes need not match a fresh pack of the same tree.
-                    cwd=project.joinpath(
-                        ".hew", "packages", *package["name"].split(".")
-                    ),
-                    env=os.environ | {"RUSTUP_TOOLCHAIN": rust_channel},
-                )
-            state = "prepared" if prepared else "built"
+            archive = (
+                args.output.resolve()
+                / f"{package['name']}-{args.version}-{args.host}.tar.zst"
+            )
+            run(
+                [
+                    hew,
+                    "pkg",
+                    "native",
+                    "build",
+                    "--target",
+                    HOSTS[args.host]["target"],
+                    "--output",
+                    archive,
+                ],
+                # Native descriptors bind to the original registry archive. Its
+                # compressed bytes need not match a fresh pack of the same tree.
+                cwd=project.joinpath(".hew", "packages", *package["name"].split(".")),
+                env=os.environ | {"RUSTUP_TOOLCHAIN": rust_channel},
+            )
+            state = "built"
             if args.publish:
                 run(
                     [
@@ -425,11 +417,6 @@ def main():
         if command == "batch":
             command_parser.add_argument("--publish", action="store_true")
             command_parser.add_argument("--install-system-deps", action="store_true")
-            command_parser.add_argument(
-                "--archives",
-                type=Path,
-                help="Use archives an earlier batch built, and build nothing",
-            )
     args = parser.parse_args()
     if args.command == "qualify":
         raise SystemExit(0 if qualify(args) else 1)

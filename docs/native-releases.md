@@ -19,12 +19,6 @@ machine without Rust and runs its tests and examples. Only Linux runners have
 the database and queue servers, so on macOS and Windows the packages that need
 one are linked but not run.
 
-To have the archives ready when a release goes public, build them ahead from the
-dry run that hew's Release workflow makes of the release commit. Set
-`native_sdk_run` to that run's id; this publishes nothing. Once the release is
-public, run the workflow with `native_archives_run` set to the id of the run
-that built the archives. Build again if the release commit changes.
-
 The native jobs use `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` and
 `windows-2022`. They download the
 matching official SDK and verify its release checksum and reported version.

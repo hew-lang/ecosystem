@@ -22,14 +22,6 @@ on:
         description: Exact official Hew SDK release for native attachments
         type: string
         required: false
-      native_sdk_run:
-        description: Build archives ahead with the SDK from this hew Release run, and publish nothing
-        type: string
-        required: false
-      native_archives_run:
-        description: Publish the archives this earlier run built, instead of building
-        type: string
-        required: false
       publisher_revision:
         description: Full 40-character Hew commit for the publisher CLI
         type: string
@@ -40,13 +32,11 @@ on:
         required: false
 
 permissions:
-  actions: read
   contents: read
   id-token: write
 
 concurrency:
-  # Building ahead publishes nothing, so it need not wait for a publication.
-  group: publish-${{ github.repository }}${{ inputs.native_sdk_run && format('-build-{0}', github.run_id) || '' }}
+  group: publish-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
@@ -115,7 +105,7 @@ jobs:
         run: make publish PUBLISH_AUTH=github-actions
 
   native-plan:
-    if: inputs.native_packages && (github.ref == 'refs/heads/main' || inputs.native_qualify || inputs.native_sdk_run)
+    if: inputs.native_packages && (github.ref == 'refs/heads/main' || inputs.native_qualify)
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -128,13 +118,8 @@ jobs:
           NATIVE_HOSTS: ${{ inputs.native_hosts }}
           PUBLISHER_REVISION: ${{ inputs.publisher_revision }}
           PUBLISHER_VERSION: ${{ inputs.publisher_version }}
-          SDK_RUN: ${{ inputs.native_sdk_run }}
-          ARCHIVES_RUN: ${{ inputs.native_archives_run }}
-          QUALIFY: ${{ inputs.native_qualify }}
         run: |
           set -euo pipefail
-          [[ "$SDK_RUN$ARCHIVES_RUN" =~ ^[0-9]*$ ]] || { echo "Run ids are numbers" >&2; exit 1; }
-          [[ -z "$SDK_RUN" || ( -z "$ARCHIVES_RUN" && "$QUALIFY" != true ) ]] || { echo "An SDK from a run only builds archives" >&2; exit 1; }
           [[ "$SDK_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "An exact official SDK version is required" >&2; exit 1; }
           [[ -z "$PUBLISHER_REVISION$PUBLISHER_VERSION" ]] || { echo "Native cohorts use the official SDK, not publisher overrides" >&2; exit 1; }
           python3 scripts/native-release.py plan --packages "$NATIVE_PACKAGES" --hosts "$NATIVE_HOSTS" --github-output "$GITHUB_OUTPUT"
@@ -169,24 +154,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SDK_VERSION: ${{ inputs.native_sdk_version }}
           SDK_ARCH: ${{ matrix.archive }}
-          SDK_RUN: ${{ inputs.native_sdk_run }}
         run: |
           set -euo pipefail
           sdk_dir="$RUNNER_TEMP/official-sdk"
           mkdir -p "$sdk_dir"
           archive="hew-v$SDK_VERSION-$SDK_ARCH.tar.gz"
           [[ "$SDK_ARCH" != windows-* ]] || archive="${archive%.tar.gz}.zip"
-          if [[ -n "$SDK_RUN" ]]; then
-            gh run download "$SDK_RUN" -R hew-lang/hew --name "hew-v$SDK_VERSION-$SDK_ARCH" --dir "$sdk_dir"
-            cd "$sdk_dir"
-          else
-            gh release download "v$SDK_VERSION" -R hew-lang/hew --pattern "$archive" --pattern "hew-v$SDK_VERSION-checksums.txt" --dir "$sdk_dir"
-            cd "$sdk_dir"
-            grep -F "  $archive" "hew-v$SDK_VERSION-checksums.txt" > checksum.txt
-            python3 -c 'import hashlib,sys; want,name=open("checksum.txt").read().split(); sys.exit(hashlib.sha256(open(name,"rb").read()).hexdigest()!=want)'
-          fi
-          ls -l
-          printf 'NATIVE_SDK_CHECKSUM=%s\n' "$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$archive")" >> "$GITHUB_ENV"
+          gh release download "v$SDK_VERSION" -R hew-lang/hew --pattern "$archive" --pattern "hew-v$SDK_VERSION-checksums.txt" --dir "$sdk_dir"
+          cd "$sdk_dir"
+          checksum="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$archive")"
+          grep -qxF "$checksum  $archive" "hew-v$SDK_VERSION-checksums.txt"
+          printf 'NATIVE_SDK_CHECKSUM=%s\n' "$checksum" >> "$GITHUB_ENV"
           case "$archive" in
             *.zip) python3 -m zipfile -e "$archive" . ;;
             *) tar -xzf "$archive" ;;
@@ -209,19 +187,10 @@ jobs:
           NATIVE_HOST: ${{ matrix.host }}
           NATIVE_OUTPUT: ${{ runner.temp }}/native-archives
           TMPDIR: ${{ runner.temp }}
-          ARCHIVES_RUN: ${{ inputs.native_archives_run }}
-          PUBLISH: ${{ !inputs.native_sdk_run }}
-          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          options=(--install-system-deps)
-          [[ "$PUBLISH" != true ]] || options+=(--publish)
-          if [[ -n "$ARCHIVES_RUN" ]]; then
-            gh run download "$ARCHIVES_RUN" --name "native-release-$NATIVE_HOST" --dir "$RUNNER_TEMP/prepared"
-            options+=(--archives "$RUNNER_TEMP/prepared")
-          fi
           python3 scripts/native-release.py batch --packages "$NATIVE_COHORT" --host "$NATIVE_HOST" \
-            --sdk "$NATIVE_SDK_ROOT" --version "$NATIVE_SDK_VERSION" --output "$NATIVE_OUTPUT" "${options[@]}"
+            --sdk "$NATIVE_SDK_ROOT" --version "$NATIVE_SDK_VERSION" --output "$NATIVE_OUTPUT" \
+            --install-system-deps --publish
       - name: Execute signed native package consumers without Rust
         if: inputs.native_qualify
         env:
