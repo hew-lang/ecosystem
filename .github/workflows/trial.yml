@@ -1,0 +1,35 @@
+name: Trial
+on:
+  push:
+    branches: [trial/secur32]
+permissions:
+  contents: read
+jobs:
+  hello:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          V=0.15.0-rc7
+          gh release download v$V -R hew-lang/hew --pattern "hew-v$V-windows-x86_64.zip"
+          7z x -y "hew-v$V-windows-x86_64.zip" >/dev/null
+          hew="$PWD/hew-v$V-windows-x86_64/bin/hew.exe"
+          echo 'fn main() { println("hello"); }' > hello.hew
+          for extra in "" "--link-lib -lsecur32"; do
+            for mode in "" "--release" "-g"; do
+              "$hew" build $mode $extra hello.hew -o hello.exe
+              echo "[$extra $mode] $(./hello.exe) $(stat -c %s hello.exe) bytes"
+            done
+          done
+          find "/c/Program Files (x86)/Windows Kits/10/Lib" -iname 'secur32.lib' -o -iname 'crypt32.lib' | sort
+          "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -products '*' -property displayName
+          "/c/Program Files/LLVM/bin/llvm-readobj.exe" --coff-imports hello.exe | grep -i "name: .*dll"
