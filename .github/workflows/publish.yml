@@ -22,6 +22,10 @@ on:
         description: Exact official Hew SDK release for native attachments
         type: string
         required: false
+      native_source:
+        description: Commit on main whose package versions support native_sdk_version; empty uses main
+        type: string
+        required: false
       publisher_revision:
         description: Full 40-character Hew commit for the publisher CLI
         type: string
@@ -109,8 +113,24 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      revision: ${{ steps.source.outputs.revision }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      # Published sources come only from main, also for an earlier Hew.
+      - name: Select the package sources
+        id: source
+        env:
+          NATIVE_SOURCE: ${{ inputs.native_source }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$NATIVE_SOURCE" ]]; then
+            [[ "$NATIVE_SOURCE" =~ ^[0-9a-f]{40}$ ]] || { echo "native_source must be a full commit SHA" >&2; exit 1; }
+            git merge-base --is-ancestor "$NATIVE_SOURCE" origin/main || { echo "native_source must be a commit on main" >&2; exit 1; }
+            git checkout --quiet --detach "$NATIVE_SOURCE"
+          fi
+          printf 'revision=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - id: plan
         env:
           NATIVE_PACKAGES: ${{ inputs.native_packages }}
@@ -146,6 +166,8 @@ jobs:
       - name: Keep line endings as committed
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.native-plan.outputs.revision }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"

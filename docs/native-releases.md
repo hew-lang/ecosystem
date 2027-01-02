@@ -13,6 +13,9 @@ workflow on `main`, setting:
 - `native_hosts`: `all`, `linux`, `x86_64`, `aarch64`, `macos-aarch64` or
   `windows-x86_64`.
 - `native_sdk_version`: the exact official release, for example `0.16.0`.
+- `native_source`: leave it empty, unless the packages on `main` no longer
+  support that release. Then give the last commit on `main` whose packages do,
+  such as `3aa4b1252c1bdca75dd0cda2870ec10226f85e9b` for Hew 0.15.
 
 Then run it again with `native_qualify` checked. It installs every package on a
 machine without Rust and runs its tests and examples. Only Linux runners have
