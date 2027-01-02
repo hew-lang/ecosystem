@@ -81,5 +81,27 @@ Every driver's `query` and `query_params` reply with the same `QueryResult`:
 - `CellValue` — `.Null` for SQL NULL, or `.Text(bytes)` with the database's
   text form of the value, which need not be UTF-8
 
+`result.records()` gives the rows with their columns read by name:
+
+```hew
+import hew.db.sql.{ColumnError, QueryResult};
+
+fn list(people: QueryResult) fails ColumnError {
+    for person in people.records() {
+        let name = person.text("name")?;
+        let age = person.int("age")?;
+        let email = person.try_text("email")? ?? "no address";
+        println(f"{name}, {age}, {email}");
+    }
+}
+```
+
+A `Record` has `text`, `int`, `float`, `bool` and `bytes`. Each fails with a
+`ColumnError` that names the column: `.Missing` when the result has none of that
+name, `.Ambiguous` when a join returns several, `.Null` for SQL NULL and
+`.Invalid` when the value has another form. For a column that may be NULL, the
+`try_` form of each gives `.None` and keeps the other errors, so a default never
+hides a misspelt name.
+
 The clients encode parameters using Hew's shared wire codec. The binary format
 is an internal native boundary, not an application serialization API.

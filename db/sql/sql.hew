@@ -3,6 +3,9 @@
 //! Text is UTF-8 and may contain newlines. Bytes preserves arbitrary binary
 //! data. Null binds SQL NULL; it is distinct from an empty Text or Bytes value.
 //! SQL placeholders and database conversion rules remain driver-specific.
+//! `QueryResult.records` reads a reply's rows by column name.
+
+import std.encoding.utf8;
 
 #[wire]
 pub enum Param {
@@ -33,4 +36,134 @@ pub type Row {
 pub type QueryResult {
     columns: Vec<string> @1;
     rows: Vec<Row> @2;
+}
+
+/// Why a column could not be read.
+pub enum ColumnError {
+    /// The result has no column of this name.
+    Missing(string);
+    /// Several columns have this name, as a join's can.
+    Ambiguous(string);
+    /// The column is SQL NULL in this row.
+    Null(string);
+    /// The column holds something else: its name, and what was asked for.
+    Invalid(string, string);
+}
+
+impl Display for ColumnError {
+    fn fmt(self) -> string {
+        error_message(self)
+    }
+}
+
+impl Error for ColumnError {}
+
+/// What went wrong, naming the column.
+pub fn error_message(error: ColumnError) -> string {
+    match error {
+        .Missing(name) => f"the result has no column `{name}`",
+        .Ambiguous(name) => f"the result has several columns named `{name}`; name them apart with AS",
+        .Null(name) => f"column `{name}` is NULL",
+        .Invalid(name, expected) => f"column `{name}` is not {expected}",
+    }
+}
+
+/// A row whose columns are read by name, as the query names them.
+///
+/// `text`, `int`, `float`, `bool` and `bytes` fail when the column is NULL. Each
+/// has a `try_` form that gives `.None` for NULL instead. Both fail when the
+/// column is missing, when several have its name, and when its value has another
+/// form.
+pub type Record {
+    columns: Vec<string>;
+    values: Vec<CellValue>;
+}
+
+impl QueryResult {
+    /// The rows, each read by column name.
+    pub fn records(self) -> Vec<Record> {
+        self.rows.map(|row| Record { columns: self.columns, values: row.values })
+    }
+}
+
+impl Record {
+    pub fn text(self, name: string) -> string fails ColumnError {
+        present(name, self.try_text(name)?)?
+    }
+    pub fn int(self, name: string) -> i64 fails ColumnError {
+        present(name, self.try_int(name)?)?
+    }
+    pub fn float(self, name: string) -> f64 fails ColumnError {
+        present(name, self.try_float(name)?)?
+    }
+    /// A boolean as the drivers write it: `true` or `1`, and `false` or `0`.
+    pub fn bool(self, name: string) -> bool fails ColumnError {
+        present(name, self.try_bool(name)?)?
+    }
+    /// The column's bytes, exactly as the driver replied.
+    pub fn bytes(self, name: string) -> bytes fails ColumnError {
+        present(name, self.try_bytes(name)?)?
+    }
+    pub fn try_text(self, name: string) -> Option<string> fails ColumnError {
+        let .Some(raw) = self.try_bytes(name)? else {
+            return .None;
+        };
+        match utf8.decode(raw) {
+            .Ok(text) => .Some(text),
+            .Err(_) => return error .Invalid(name, "UTF-8 text"),
+        }
+    }
+    pub fn try_int(self, name: string) -> Option<i64> fails ColumnError {
+        let .Some(text) = self.try_text(name)? else {
+            return .None;
+        };
+        match text.to_int() {
+            .Ok(value) => .Some(value),
+            .Err(_) => return error .Invalid(name, "an integer"),
+        }
+    }
+    pub fn try_float(self, name: string) -> Option<f64> fails ColumnError {
+        let .Some(text) = self.try_text(name)? else {
+            return .None;
+        };
+        match text.to_float() {
+            .Ok(value) => .Some(value),
+            .Err(_) => return error .Invalid(name, "a number"),
+        }
+    }
+    pub fn try_bool(self, name: string) -> Option<bool> fails ColumnError {
+        let .Some(text) = self.try_text(name)? else {
+            return .None;
+        };
+        if ["true", "1"].contains(text) {
+            return .Some(true);
+        }
+        if ["false", "0"].contains(text) {
+            return .Some(false);
+        }
+        return error .Invalid(name, "a boolean");
+    }
+    pub fn try_bytes(self, name: string) -> Option<bytes> fails ColumnError {
+        var found: Option<CellValue> = .None;
+        for index in 0..self.columns.len() {
+            if self.columns[index] == name {
+                if found.is_some() {
+                    return error .Ambiguous(name);
+                }
+                found = .Some(self.values[index]);
+            }
+        }
+        match found {
+            .Some(.Text(value)) => .Some(value),
+            .Some(.Null) => .None,
+            .None => return error .Missing(name),
+        }
+    }
+}
+
+fn present<T>(name: string, value: Option<T>) -> T fails ColumnError {
+    match value {
+        .Some(present) => present,
+        .None => return error .Null(name),
+    }
 }
