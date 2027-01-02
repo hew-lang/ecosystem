@@ -33,8 +33,8 @@ fn token_url(server: http.Server) -> string {
 
 fn answer(server: http.Server, status: i64, body: string) -> Received {
     let req = server.accept().expect("loopback request arrives");
-    let received = Received { method: req.method(), content_type: req.header("Content-Type").expect("read request header").expect("Content-Type is present"), form: req.body("utf-8").expect("request body is UTF-8") };
-    match req.respond(status, "application/json", body) {
+    let received = Received { method: req.method(), content_type: req.header("Content-Type").expect("read request header").expect("Content-Type is present"), form: req.body().expect("request body is UTF-8") };
+    match req.respond(status, body, .Json) {
         .Ok(_) => {}
         .Err(_) => panic("loopback respond failed"),
     }
@@ -223,7 +223,7 @@ fn exchange_code_sends_the_verifier_auth_url_committed_to() {
         // S256 challenge of exactly the verifier the exchange will send.
         assert(verifier.len() == 43);
         assert(!verifier.contains("="));
-        let challenge = base64.encode_url(hash.sha256(verifier.to_bytes())).replace("=", "");
+        let challenge = base64.encode(hash.digest(verifier.to_bytes()), .UrlSafe).replace("=", "");
         assert(url.contains(f"&code_challenge={challenge}&code_challenge_method=S256"));
         let pending = fork client.exchange_code(token_url(server), "code 123", "https://app.example/callback");
         let received = answer(server, 200, "{\"access_token\":\"exchanged\"}");

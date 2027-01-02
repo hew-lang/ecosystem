@@ -37,14 +37,16 @@ running a test.
 ## Compatibility
 
 The `hew` field in each package's `hew.toml` declares the compilers its source
-supports, such as `>=0.15.0, <0.16.0`. Raise the minimum when the source needs
+supports, such as `>=0.16.0, <0.17.0`. Raise the minimum when the source needs
 a newer language or standard library feature.
 
 The upper limit is the 0.x release after the pinned one. Each 0.x release may
 break source, so a package is offered only to the releases it was checked with.
 When the pin moves to a new 0.x release, raise the limit and publish every
 package before that release ships. Bump the patch version, because a project
-that asks for `0.15.1` never takes `0.16.0`.
+that asks for `^0.15.1` never takes `0.16.0`. A project on the earlier Hew keeps
+the newest version made for it: `hew pkg install` and `hew update` skip a
+version that needs a newer compiler.
 `make check-compat` checks the manifests, the [README](../README.md#packages)
 and the toolchain pin. CI validates the pinned revision. Release qualification
 exercises the published SDKs.

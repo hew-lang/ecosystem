@@ -12,7 +12,7 @@ workflow on `main`, setting:
 - `native_packages`: `all`, or package paths such as `net/http db/postgres`.
 - `native_hosts`: `all`, `linux`, `x86_64`, `aarch64`, `macos-aarch64` or
   `windows-x86_64`.
-- `native_sdk_version`: the exact official release, for example `0.15.0`.
+- `native_sdk_version`: the exact official release, for example `0.16.0`.
 
 Then run it again with `native_qualify` checked. It installs every package on a
 machine without Rust and runs its tests and examples. Only Linux runners have
@@ -71,7 +71,7 @@ consumer execution with the next SDK is a separate qualification result.
 make native-plan NATIVE_COHORT=all NATIVE_HOST=all
 make test-native-release
 make native-build NATIVE_COHORT=net/http NATIVE_HOST=x86_64 \
-  NATIVE_SDK_ROOT=/path/to/official/sdk NATIVE_SDK_VERSION=0.15.0
+  NATIVE_SDK_ROOT=/path/to/official/sdk NATIVE_SDK_VERSION=0.16.0
 ```
 
 `native-build` builds missing archives locally. `native-publish` additionally
