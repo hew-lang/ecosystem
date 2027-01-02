@@ -6,13 +6,24 @@ range change. Each compiler release gets its own native attachment identity.
 The current source cohort supports the Hew range stated in the
 [README](../README.md#packages).
 
-After the next official SDK is published, run the existing **Publish packages**
-workflow on `main`, setting:
+Publish the attachments before the Hew release is public, so that nobody
+installs a package without one. An attachment is keyed by the package's source,
+the Hew version, and the Rust release and host; it holds nothing of the SDK
+itself. One built with the SDK from the release branch therefore serves the
+published release too.
+
+Once the release branch's **Release** run in hew has passed, run the
+**Publish packages** workflow on `main`, setting:
 
 - `native_packages`: `all`, or package paths such as `net/http db/postgres`.
 - `native_hosts`: `all`, `linux`, `x86_64`, `aarch64`, `macos-aarch64` or
   `windows-x86_64`.
 - `native_sdk_version`: the exact official release, for example `0.16.0`.
+- `native_sdk_run`: the ID of that run, which must be for `release/vX.Y.Z` or
+  the tag `vX.Y.Z`. Leave it empty to use the public release.
+  Branches cut before hew's `name-release-commit` action build a development
+  version, which the workflow refuses; use the tag's run for those, one host at
+  a time as its SDK is uploaded.
 - `native_source`: leave it empty, unless the packages on `main` no longer
   support that release. Then give the last commit on `main` whose packages do,
   such as `3aa4b1252c1bdca75dd0cda2870ec10226f85e9b` for Hew 0.15.
@@ -22,9 +33,15 @@ machine without Rust and runs its tests and examples. Only Linux runners have
 the database and queue servers, so on macOS and Windows the packages that need
 one are linked but not run.
 
+If the release branch moves to another commit afterwards, run the qualification
+again with its new run. The attachments stay, unless the Rust release or the
+C ABI that `hew-cabi` describes changed: then the packages need new versions. When the
+release is public, qualify once more with `native_sdk_run` empty.
+
 The native jobs use `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15` and
 `windows-2022`. They download the
-matching official SDK and verify its release checksum and reported version.
+matching official SDK and verify its reported version, and its checksum from the
+release or from the run's artifact.
 The repository's pinned Rust toolchain must match the SDK runtime; `hew pkg native
 build` checks this before compilation. The SDK supplies the publisher CLI.
 

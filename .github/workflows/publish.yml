@@ -22,6 +22,10 @@ on:
         description: Exact official Hew SDK release for native attachments
         type: string
         required: false
+      native_sdk_run:
+        description: Hew Release run on a release branch or tag to take the SDK from before it is public; empty uses the public release
+        type: string
+        required: false
       native_source:
         description: Commit on main whose package versions support native_sdk_version; empty uses main
         type: string
@@ -131,6 +135,23 @@ jobs:
             git checkout --quiet --detach "$NATIVE_SOURCE"
           fi
           printf 'revision=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # A release branch builds the same SDKs as its tag. Accept only those runs.
+      - name: Check the Hew release run
+        if: inputs.native_sdk_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_RUN: ${{ inputs.native_sdk_run }}
+          SDK_VERSION: ${{ inputs.native_sdk_version }}
+        run: |
+          set -euo pipefail
+          [[ "$SDK_RUN" =~ ^[0-9]+$ ]] || { echo "native_sdk_run must be a run ID" >&2; exit 1; }
+          run="$(gh api "repos/hew-lang/hew/actions/runs/$SDK_RUN")"
+          jq -e --arg tag "v$SDK_VERSION" '
+            .path == ".github/workflows/release.yml" and .event == "push"
+            and .head_repository.full_name == "hew-lang/hew"
+            and (.head_branch == "release/\($tag)" or .head_branch == $tag)
+          ' <<< "$run" > /dev/null || { echo "Run $SDK_RUN is not the Hew release build of v$SDK_VERSION" >&2; exit 1; }
+          jq -r '"Hew SDK: \(.head_branch) at \(.head_sha), \(.html_url)"' <<< "$run" >> "$GITHUB_STEP_SUMMARY"
       - id: plan
         env:
           NATIVE_PACKAGES: ${{ inputs.native_packages }}
@@ -171,8 +192,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
-      - name: Download the official SDK
+      - name: Download the SDK from the Hew release run
+        if: inputs.native_sdk_run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: hew-v${{ inputs.native_sdk_version }}-${{ matrix.archive }}
+          path: ${{ runner.temp }}/official-sdk
+          repository: hew-lang/hew
+          run-id: ${{ inputs.native_sdk_run }}
+          github-token: ${{ github.token }}
+      - name: Unpack the official SDK
         env:
+          SDK_RUN: ${{ inputs.native_sdk_run }}
           GH_TOKEN: ${{ github.token }}
           SDK_VERSION: ${{ inputs.native_sdk_version }}
           SDK_ARCH: ${{ matrix.archive }}
@@ -182,10 +213,13 @@ jobs:
           mkdir -p "$sdk_dir"
           archive="hew-v$SDK_VERSION-$SDK_ARCH.tar.gz"
           [[ "$SDK_ARCH" != windows-* ]] || archive="${archive%.tar.gz}.zip"
-          gh release download "v$SDK_VERSION" -R hew-lang/hew --pattern "$archive" --pattern "hew-v$SDK_VERSION-checksums.txt" --dir "$sdk_dir"
+          if [[ -z "$SDK_RUN" ]]; then
+            gh release download "v$SDK_VERSION" -R hew-lang/hew --pattern "$archive" --pattern "hew-v$SDK_VERSION-checksums.txt" --dir "$sdk_dir"
+          fi
           cd "$sdk_dir"
           checksum="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$archive")"
-          grep -qxF "$checksum  $archive" "hew-v$SDK_VERSION-checksums.txt"
+          # The artifact download checked the digest of a run's archive.
+          [[ -n "$SDK_RUN" ]] || grep -qxF "$checksum  $archive" "hew-v$SDK_VERSION-checksums.txt"
           printf 'NATIVE_SDK_CHECKSUM=%s\n' "$checksum" >> "$GITHUB_ENV"
           case "$archive" in
             *.zip) python3 -m zipfile -e "$archive" . ;;
