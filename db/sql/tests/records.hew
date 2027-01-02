@@ -1,0 +1,93 @@
+//! Reading rows by column name.
+
+import hew.db.sql.{CellValue, ColumnError, QueryResult, Record, Row};
+
+fn cell(value: string) -> CellValue {
+    CellValue.Text(value.to_bytes())
+}
+
+fn only(columns: Vec<string>, values: Vec<CellValue>) -> Record {
+    QueryResult { columns: columns, rows: [Row { values: values }] }.records()[0]
+}
+
+fn message<T>(read: Result<T, ColumnError>) -> string {
+    match read {
+        .Ok(_) => panic("expected an error"),
+        .Err(problem) => f"{problem}",
+    }
+}
+
+fn ada() -> Record {
+    only(["name", "age", "height", "email"], [cell("Ada"), cell("36"), cell("1.65"), CellValue.Null])
+}
+
+fn contact(user: Record) -> string fails ColumnError {
+    user.try_text("email")? ?? "no address"
+}
+
+#[test]
+fn columns_are_read_by_name() {
+    assert(ada().text("name") == .Ok("Ada"));
+    assert(ada().int("age") == .Ok(36));
+    assert(ada().float("height") == .Ok(1.65));
+    assert(ada().bytes("name") == .Ok("Ada".to_bytes()));
+    assert(ada().try_int("age") == .Ok(.Some(36)));
+}
+
+#[test]
+fn every_row_becomes_a_record() {
+    let result = QueryResult { columns: ["id"], rows: [Row { values: [cell("1")] }, Row { values: [cell("2")] }] };
+    var sum = 0;
+    for record in result.records() {
+        sum += record.int("id").expect("an id");
+    }
+    assert(sum == 3);
+}
+
+#[test]
+fn null_is_an_error_or_none() {
+    assert(message(ada().text("email")) == "column `email` is NULL");
+    assert(ada().try_text("email") == .Ok(.None));
+    assert(contact(ada()) == .Ok("no address"));
+}
+
+#[test]
+fn a_default_for_null_does_not_hide_a_misspelt_column() {
+    let missing = only(["e-mail"], [cell("ada@example.com")]);
+    assert(message(contact(missing)) == "the result has no column `email`");
+}
+
+#[test]
+fn a_repeated_name_is_refused() {
+    let joined = only(["id", "name", "id"], [cell("1"), cell("Ada"), cell("7")]);
+    assert(message(joined.int("id")).contains("several columns named `id`"));
+    assert(message(joined.try_int("id")).contains("several columns named `id`"));
+    assert(joined.text("name") == .Ok("Ada"));
+}
+
+#[test]
+fn a_value_of_another_form_is_refused() {
+    assert(message(ada().int("name")) == "column `name` is not an integer");
+    assert(message(ada().float("name")) == "column `name` is not a number");
+    assert(message(ada().bool("age")) == "column `age` is not a boolean");
+    var raw = bytes.new();
+    raw.push(255);
+    let binary = only(["data"], [CellValue.Text(raw)]);
+    assert(message(binary.text("data")) == "column `data` is not UTF-8 text");
+    assert(binary.bytes("data") == .Ok(raw));
+}
+
+#[test]
+fn booleans_in_every_driver_spelling() {
+    for spelling in ["true", "1"] {
+        assert(only(["on"], [cell(spelling)]).bool("on") == .Ok(true));
+    }
+    for spelling in ["false", "0"] {
+        assert(only(["on"], [cell(spelling)]).bool("on") == .Ok(false));
+    }
+}
+
+#[test]
+fn empty_text_is_not_null() {
+    assert(only(["note"], [cell("")]).try_text("note") == .Ok(.Some("")));
+}

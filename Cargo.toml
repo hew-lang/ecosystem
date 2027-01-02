@@ -22,7 +22,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/hew-lang/ecosystem"
 
 [workspace.dependencies]
-hew-cabi = { git = "https://github.com/hew-lang/hew", rev = "d19b64c86694172e9f595067b908bdc0f0bfeaff" }
+hew-cabi = { git = "https://github.com/hew-lang/hew", rev = "abd9dbfad22a4fb29b0ac1dfaa28f36da2771d3b" }
 
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"

@@ -46,7 +46,7 @@ import std.crypto.hash;
 
 import std.encoding.base64;
 
-import std.encoding.json;
+import std.encoding.value;
 
 import std.net.http.client;
 
@@ -144,7 +144,7 @@ fn present(value: string) -> Option<string> {
 // Unpadded base64url (RFC 4648 §5), the alphabet RFC 7636 requires for the
 // verifier and challenge. `=` appears only as padding, so removing it is exact.
 fn base64url_unpadded(data: bytes) -> string {
-    base64.encode_url(data).replace("=", "")
+    base64.encode(data, .UrlSafe).replace("=", "")
 }
 
 // 32 CSPRNG bytes encode to 43 characters: a state value, or a verifier at the
@@ -158,15 +158,15 @@ fn random_urlsafe() -> Result<string, OAuthError> {
 
 // The S256 code challenge for a verifier (RFC 7636 §4.2).
 fn code_challenge(verifier: string) -> string {
-    base64url_unpadded(hash.sha256(verifier.to_bytes()))
+    base64url_unpadded(hash.digest(verifier.to_bytes()))
 }
 
 // ── Token endpoint ────────────────────────────────────────────────────
 // A string field of a JSON object. A missing field, a field of another kind,
 // and a body that is not an object all read as absent.
-fn string_field(body: json.Value, key: string) -> Option<string> {
+fn string_field(body: value.Value, key: string) -> Option<string> {
     match body.get_field(key) {
-        .Ok(.Some(value)) => match value.get_string() {
+        .Ok(.Some(field)) => match field.get<string>() {
             .Ok(text) => .Some(text),
             .Err(_) => .None,
         }
@@ -174,7 +174,7 @@ fn string_field(body: json.Value, key: string) -> Option<string> {
     }
 }
 
-fn string_field_or(body: json.Value, key: string, fallback: string) -> string {
+fn string_field_or(body: value.Value, key: string, fallback: string) -> string {
     match string_field(body, key) {
         .Some(text) => text,
         .None => fallback,
@@ -182,9 +182,9 @@ fn string_field_or(body: json.Value, key: string, fallback: string) -> string {
 }
 
 // An integer field, or -1 when it is missing or not an integer.
-fn int_field_or_absent(body: json.Value, key: string) -> i64 {
+fn int_field_or_absent(body: value.Value, key: string) -> i64 {
     match body.get_field(key) {
-        .Ok(.Some(value)) => match value.get_int() {
+        .Ok(.Some(field)) => match field.get<i64>() {
             .Ok(number) => number,
             .Err(_) => -1,
         }
@@ -193,7 +193,7 @@ fn int_field_or_absent(body: json.Value, key: string) -> i64 {
 }
 
 // The RFC 6749 §5.2 error, as `error` or `error: error_description`.
-fn endpoint_message(body: json.Value, fallback: string) -> string {
+fn endpoint_message(body: value.Value, fallback: string) -> string {
     match string_field(body, "error") {
         .None => fallback,
         .Some(code) => match string_field(body, "error_description") {
@@ -208,8 +208,8 @@ fn endpoint_message(body: json.Value, fallback: string) -> string {
 }
 
 fn parse_token(status: i64, text: string) -> Result<Token, OAuthError> {
-    let body = match json.parse(text) {
-        .Ok(value) => value,
+    let body = match value.parse(text, .Json) {
+        .Ok(document) => document,
         .Err(error) => return .Err(OAuthError.TokenEndpoint(status, f"invalid_json: {error}")),
     };
     if status < 200 || status >= 300 {
