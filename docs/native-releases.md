@@ -21,6 +21,9 @@ Once the release branch's **Release** run in hew has passed, run the
 - `native_sdk_version`: the exact official release, for example `0.16.0`.
 - `native_sdk_run`: the ID of that run, which must be for `release/vX.Y.Z` or
   the tag `vX.Y.Z`. Leave it empty to use the public release.
+  Branches cut before hew's `name-release-commit` action build a development
+  version, which the workflow refuses; use the tag's run for those, one host at
+  a time as its SDK is uploaded.
 - `native_source`: leave it empty, unless the packages on `main` no longer
   support that release. Then give the last commit on `main` whose packages do,
   such as `3aa4b1252c1bdca75dd0cda2870ec10226f85e9b` for Hew 0.15.
