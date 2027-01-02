@@ -45,7 +45,7 @@ jobs:
           path: .tooling/hew
           fetch-depth: 0
 
-      - uses: hew-lang/hew/.github/actions/setup-llvm@ddc6b51c6e06f846d419aee0bd24e736092072c2
+      - uses: hew-lang/hew/.github/actions/setup-llvm@8bf0e6bb0d035d8af4cf36dde39470556d039dda
         with:
           version: ${{ env.LLVM_VERSION }}
 
